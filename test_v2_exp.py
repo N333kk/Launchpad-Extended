@@ -7,7 +7,7 @@ Validates:
   ScaleRootSelectView, and ScaleTypeSelectView safety
 - Per-note / per-degree / ROLI Rainbow LED coloring in Note Mode (render + press/release)
   and Sequencer Play Area (Scale/Chromatic/Drum tracks, playing/out-of-range/dup_map)
-- Simulated LPP3_NativeLab Remote Script default COLOR_BY_DEGREE & live scale emission
+- Simulated LPP3_NativeLab Remote Script default COLOR_TRACK (ROLI-style track color sync) & live scale emission
 """
 from __future__ import annotations
 
@@ -614,10 +614,21 @@ def run_suite() -> None:
     stub_pkg = types.ModuleType('Launchpad_Pro_MK3')
     stub_mod = types.ModuleType('Launchpad_Pro_MK3.launchpad_pro_mk3')
 
+    class _StubTrack:
+        def __init__(self, color=0x1A6BFF):
+            self.color = color
+
+    class _StubView:
+        def __init__(self, track):
+            self.selected_track = track
+
     class _StubSong:
         scale_mode = True
         root_note = 0
         scale_intervals = (0, 2, 4, 5, 7, 9, 11)
+
+        def __init__(self):
+            self.view = _StubView(_StubTrack())
 
     class _StubBase:
         def __init__(self, c_instance=None):
@@ -653,14 +664,24 @@ def run_suite() -> None:
 
     assert not send(protocol.encode_palette(protocol.COLOR_NATIVE))
     surface = rs_mod.create_instance(None)
-    assert surface.COLOR_MODE == protocol.COLOR_BY_DEGREE
+    assert surface.COLOR_MODE == protocol.COLOR_TRACK
     surface.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
-    surface.update_display()  # tick 1 -> sends LPS\x03 default, sets pending scale
-    assert len(surface.tx) == 1 and surface.tx[0] == protocol.encode_palette(protocol.COLOR_BY_DEGREE)
-    surface.update_display()  # tick 2 -> stable scale TX (LPS\x01 C Major)
+    surface.update_display()  # tick 1 -> sends LPS\x03 ROLI-style track color (Blue), sets pending scale
+    assert len(surface.tx) == 1 and surface.tx[0] == protocol.encode_track_palette(0x1A6BFF)
+    surface.update_display()  # tick 2 -> stable scale TX (LPS\x01 C Major), no duplicate palette TX
     assert len(surface.tx) == 2 and surface.tx[1] == protocol.encode_v1(0, (0, 2, 4, 5, 7, 9, 11))
     surface.update_display()  # tick 3 -> no duplicate TX
     assert len(surface.tx) == 2
+
+    # Changing selected_track.color updates LPS\x03 immediately across Red/Yellow/Green/Pink/White/Dark Grey
+    track_samples = (0xFF3636, 0xFFF034, 0x1AFF2F, 0xFF3F8F, 0xFFFFFF, 0x3C3C3C)
+    for rgb in track_samples:
+        surface.song.view.selected_track.color = rgb
+        surface.update_display()
+        assert surface.tx[-1] == protocol.encode_track_palette(rgb)
+        count_before = len(surface.tx)
+        surface.update_display()
+        assert len(surface.tx) == count_before  # no duplicate when unchanged
 
     # Feed all 35 Live 13 scales through simulated Remote Script into Unicorn V2 firmware
     for s_name, s_steps in sm.LIVE13_SCALES:
@@ -668,28 +689,48 @@ def run_suite() -> None:
         surface.song.scale_intervals = s_steps
         surface.update_display()
         surface.update_display()
-    # Reconnect resets state and re-sends both LPS\x03 and current scale
+    # Reconnect resets state and re-sends both LPS\x03 track color and current scale
     before_reconnect = len(surface.tx)
+    surface.song.view.selected_track.color = 0x1AFF2F  # Green -> (114, 22)
     surface.port_settings_changed()
     surface.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
     surface.update_display()
     surface.update_display()
-    assert surface.tx[before_reconnect] == protocol.encode_palette(protocol.COLOR_BY_DEGREE)
+    assert surface.tx[before_reconnect] == protocol.encode_track_palette(0x1AFF2F)
 
-    # Replay all emitted frames in Unicorn V2 firmware -> confirms color_mode=1 and final scale match
+    # Replay all emitted frames in Unicorn V2 firmware -> confirms color_mode=1 + green track palette + Note/PlayArea LEDs
     for pkt in surface.tx:
         assert not send(pkt), f'Unexpected passthrough for Remote Script packet {pkt.hex()}'
     assert u.mem_read(sb_ptr + 0x28, 1) == bytes([protocol.COLOR_BY_DEGREE])
+    root_led, scale_led = protocol.track_color_pair(0x1AFF2F)
+    assert (root_led, scale_led) == (114, 22)
     final_steps = surface.song.scale_intervals
     final_root = surface.song.root_note
     assert {i for i in range(12) if execute(0x5088, 0x6FFF0, ctrl + 0xC, 36 + i)} == set(final_steps)
     assert u.mem_read(mirror, 1)[0] == final_root
 
+    # Render Note Mode Scale & Sequencer Play Area (Scale track) -> root_led (114) on root, scale_led (22) on other notes
+    u.mem_write(note_settings_vals, pack('<4I', 0xFF, 1, 0, 3))
+    execute(0x2AEAC, 0x6FFF0, note_view)
+    n_notes = list(u.mem_read(note_view + 0x14, 64))
+    n_leds = u.mem_read(note_leds, 192)
+    for pad_idx, note in enumerate(n_notes):
+        if note != 0:
+            exp_col = root_led if (note - final_root) % 12 == 0 else scale_led
+            assert n_leds[3 * pad_idx:3 * pad_idx + 3] == bytes([exp_col, 0, 4])
+
+    grid, _, pa_leds = paint_play_area(1)
+    for pad in range(8, 224):
+        note = grid[pad]
+        if note != 0 and 0x0C <= note + final_root <= 0x8B:
+            exp_col = root_led if note % 12 == 0 else scale_led
+            assert pa_leds[3 * pad:3 * pad + 3] == bytes([exp_col, 0, 4])
+
     # ROM immutability check
     assert u.mem_read(BASE, len(v2_bin)) == v2_bin
     assert not assert_hits
     assert len(stock_bin) == len(v2_bin)
-    print('OK: Simulated LPP3_NativeLab default COLOR_BY_DEGREE + 35-scale V2 playback verified')
+    print('OK: Simulated LPP3_NativeLab ROLI-style COLOR_TRACK + Note/PlayArea 35-scale V2 playback verified')
 
 
 if __name__ == '__main__':

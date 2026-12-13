@@ -36,9 +36,11 @@ Selects how `NoteModePadView` (Scale and Chromatic layouts, including press/rele
 | `color_mode` | Name | Mapping | Notes |
 | ---: | --- | --- | --- |
 | `0` | `COLOR_NATIVE` | Stock Novation (`root=94`, `scale=36` in Note; track colors in Sequencer) | Ignores `c0..c11`; firmware boot default |
-| `1` | `COLOR_BY_DEGREE` | `c[degree]` (`0..scale_len-1`) | Works for 5–10 note scales; default sent by `LPP3_NativeLab` on connect |
+| `1` | `COLOR_BY_DEGREE` | `c[degree]` (`0..scale_len-1`) | Works for 5–10 note scales; also carries `COLOR_TRACK` (`[root_idx, scale_idx * 11]`) |
 | `2` | `COLOR_BY_INTERVAL` | `c[(note - root) % 12]` (`0..11`) | Relative chromatic interval color from root |
 | `3` | `COLOR_BY_PITCH_CLASS` | `c[note % 12]` (`0=C .. 11=B`) | Fixed absolute pitch colors (ROLI Rainbow style) across root changes |
+
+`LPP3_NativeLab` on `exp/full-live-scales` defaults to `COLOR_TRACK` (`-1`), which tracks Live's `song.view.selected_track.color` (ROLI-for-Live style: bright root + matching medium-brightness scale hue via `track_color_pair()` / `encode_track_palette()`) and emits it over `LPS\x03` (`mode=1`) with no firmware changes.
 
 In modes `1..3`, lit scale pads are written using Novation's native 0..127 palette mode (`mode=4`). In the Sequencer Play Area, Drum tracks (`track_type=0`), active steps, currently playing/pressed pads, out-of-range notes, empty pads, and out-of-scale Chromatic pads preserve stock Sequencer feedback (`mode=0`).
 
@@ -66,4 +68,4 @@ Executed via `uv run --python 3.12 --with keystone-engine --with unicorn python 
 - **Build**: `1,660` bytes of Thumb-2 extension code in free flash (`0x6c000`), `2,031` changed decoded bytes, bitwise CRC-32 and `14,338` SysEx frames validated.
 - **RC1 parity**: `192` root×scale pairs + repeat suppression + early-frame & port filtering.
 - **Full Live 13 coverage**: All `35` scales × `12` roots (`420` pairs) passed with zero `0x40ea` firmware assertions across `Scaler`, `NoteModePadView` (Scale & Chromatic), `ChordModeModelController`, `Sequencer Play Area`, `ScaleRootSelectView`, and `ScaleTypeSelectView` safety.
-- **Note Mode & Sequencer Play Area coloring**: All 4 `color_mode` values (`0..3`), press/release restoration, `dup_map` dual-pad writes, Drum track preservation, Chromatic Play Area in/out-of-scale separation, playing/out-of-range preservation, invalid `LPS\x03` rejections, and simulated `LPP3_NativeLab` default `COLOR_BY_DEGREE` playback verified.
+- **Note Mode & Sequencer Play Area coloring**: All 4 `color_mode` values (`0..3`), press/release restoration, `dup_map` dual-pad writes, Drum track preservation, Chromatic Play Area in/out-of-scale separation, playing/out-of-range preservation, invalid `LPS\x03` rejections, and simulated `LPP3_NativeLab` default `COLOR_TRACK` (ROLI-style track color sync) playback verified.

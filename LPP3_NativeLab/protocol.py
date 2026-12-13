@@ -1,4 +1,5 @@
 """Host encoder for ScaleBridge Native: build 483 native indices, 12-bit custom scales, and LED color palettes."""
+import colorsys
 
 SCALES = {
     (0, 2, 3, 5, 7, 8, 10): 0,
@@ -19,6 +20,7 @@ SCALES = {
     (0, 2, 3, 7, 8): 15,
 }
 
+COLOR_TRACK = -1
 COLOR_NATIVE = 0
 COLOR_BY_DEGREE = 1
 COLOR_BY_INTERVAL = 2
@@ -27,6 +29,23 @@ COLOR_BY_PITCH_CLASS = 3
 PALETTE_DEGREE_VIVID = (94, 45, 5, 9, 13, 21, 37, 53, 17, 33, 49, 3)
 PALETTE_INTERVAL_VIVID = (94, 57, 45, 5, 9, 13, 60, 21, 33, 37, 49, 53)
 PALETTE_ROLI_RAINBOW = (5, 60, 9, 96, 13, 21, 29, 37, 41, 45, 49, 53)
+
+# Build 483 palette anchors: (hue_deg, bright_root_idx, medium_scale_idx)
+TRACK_HUE_PAIRS = (
+    (0, 4, 6),
+    (22, 8, 10),
+    (55, 113, 14),
+    (85, 16, 18),
+    (120, 114, 22),
+    (150, 28, 30),
+    (175, 32, 34),
+    (198, 36, 38),
+    (218, 40, 42),
+    (240, 115, 46),
+    (265, 116, 50),
+    (295, 52, 54),
+    (335, 56, 58),
+)
 
 
 def _validate_root(root):
@@ -91,3 +110,24 @@ def encode_palette(mode, colors=None):
         if len(palette) != 12 or any(type(c) is not int or not 0 <= c < 128 for c in palette):
             raise ValueError('palette must contain 12 integers in 0..127')
     return bytes([240, 125, 76, 80, 83, 3, mode, *palette, 247])
+
+
+def track_color_pair(rgb=None):
+    """Map an Ableton track 24-bit RGB integer to a (root_idx, scale_idx) hardware palette pair."""
+    value = 0x5080FF if rgb is None else (int(rgb) & 0xFFFFFF)
+    r, g, b = (value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF
+    h, s, _ = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+    if s < 0.18:
+        return 3, 1
+    hue_deg = h * 360.0
+    _, root_idx, scale_idx = min(
+        TRACK_HUE_PAIRS,
+        key=lambda item: min(abs(hue_deg - item[0]), 360.0 - abs(hue_deg - item[0])),
+    )
+    return root_idx, scale_idx
+
+
+def encode_track_palette(rgb=None):
+    """Encode a ROLI-style track-colored LPS\\x03 palette (bright root + matching scale hue)."""
+    root_idx, scale_idx = track_color_pair(rgb)
+    return encode_palette(COLOR_BY_DEGREE, (root_idx,) + (scale_idx,) * 11)

@@ -1,7 +1,7 @@
 """Lab candidate only. Uses the official surface, not a Custom or Session layer."""
 import logging
 from Launchpad_Pro_MK3.launchpad_pro_mk3 import Launchpad_Pro_MK3
-from .protocol import COLOR_BY_DEGREE, encode, encode_palette
+from .protocol import COLOR_TRACK, encode, encode_palette, encode_track_palette
 
 
 def create_instance(c_instance):
@@ -9,7 +9,7 @@ def create_instance(c_instance):
 
 
 class Native(Launchpad_Pro_MK3):
-    COLOR_MODE = COLOR_BY_DEGREE
+    COLOR_MODE = COLOR_TRACK
     COLOR_PALETTE = None
 
     _sb_active = False
@@ -30,12 +30,22 @@ class Native(Launchpad_Pro_MK3):
         if not self._sb_active:
             return
         try:
-            palette_packet = tuple(encode_palette(self.COLOR_MODE, self.COLOR_PALETTE))
+            song = self.song
+            if self.COLOR_MODE == COLOR_TRACK:
+                track = getattr(getattr(song, 'view', None), 'selected_track', None)
+                track_rgb = getattr(track, 'color', None)
+                palette_packet = tuple(encode_track_palette(track_rgb))
+            else:
+                palette_packet = tuple(encode_palette(self.COLOR_MODE, self.COLOR_PALETTE))
             if palette_packet != self._sb_palette_sent:
                 if self._send_midi(palette_packet) is not False:
                     self._sb_palette_sent = palette_packet
-                    logging.getLogger(__name__).info('NativeLab TX color_mode=%s', self.COLOR_MODE)
-            song = self.song
+                    logging.getLogger(__name__).info(
+                        'NativeLab TX palette mode=%s root=%s scale=%s',
+                        palette_packet[6],
+                        palette_packet[7],
+                        palette_packet[8],
+                    )
             if not getattr(song, 'scale_mode', True):
                 self._sb_pending = self._sb_sent = None
                 return
