@@ -1,0 +1,9 @@
+refs/
+Lab483/
+*.syx
+*.bin
+*.log
+*.als
+*.zip
+__pycache__/
+*.pyc
