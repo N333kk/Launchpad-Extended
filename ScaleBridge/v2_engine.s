@@ -1,0 +1,748 @@
+@ ScaleBridge V2 experimental Thumb-2 extension for Novation Pro MK3 build 483.
+@ Layout at base 0x0807c000 (file offset 0x6c000):
+@   sb_init (at offset 0) + dispatch table + hooks + helpers.
+
+.syntax unified
+.thumb
+
+@ ----------------------------------------------------------------------------
+@ Boot initialization (called from 0x4d060 with r0=adapter(64B), r1=port, r2=orig_iface, r4=app)
+@ ----------------------------------------------------------------------------
+sb_init:
+    movs r3, #0
+    str.w r3, [r4, #0x10c]
+    str r2, [r0, #16]
+    str r4, [r0, #12]
+    str r3, [r0, #0x14]
+    str r3, [r0, #0x18]
+    str r3, [r0, #0x1c]
+    str r3, [r0, #0x20]
+    str r3, [r0, #0x24]
+    str r3, [r0, #0x28]
+    str r3, [r0, #0x2c]
+    str r3, [r0, #0x30]
+    str r3, [r0, #0x34]
+    str r3, [r0, #0x38]
+    str r3, [r0, #0x3c]
+    adr r3, sb_methods
+    str r3, [r0, #8]
+    adds r2, r0, #8
+    ldr ip, sb_orig_eada
+    bx ip
+
+.align 2
+sb_methods:
+    .word sb_midi_rx + 1
+sb_global_slot:
+    .word 0x200007c0
+sb_api_links:
+    .word 0x0801437f, 0x0801448f, 0x08014267
+sb_orig_eada:
+    .word 0x0805eadb
+sb_popcount_fn:
+    .word 0x0803a4d9
+sb_scaler_table:
+    .word 0x08077c4c
+sb_chord_table:
+    .word 0x080748e8
+sb_stock_masks13:
+    .hword 0x15ad, 0x1ab5, 0x16ad, 0x15ab, 0x16b5, 0x1aad, 0x19ad, 0x16b9
+    .hword 0x14e9, 0x14a9, 0x19cd, 0x16cd, 0x1ad3, 0x19cb, 0x1555, 0x118d
+
+@ ----------------------------------------------------------------------------
+@ MIDI RX wrapper (r0=iface, r1=port, r2=desc)
+@ ----------------------------------------------------------------------------
+sb_midi_rx:
+    push {r4, r5, r6, lr}
+    mov r4, r0
+    mov r5, r1
+    mov r6, r2
+    cmp r1, #2
+    bne sb_rx_original
+    ldr r1, [r6]
+    cmp r1, #9
+    beq sb_rx_len_ok
+    cmp r1, #10
+    beq sb_rx_len_ok
+    cmp r1, #20
+    bne sb_rx_original
+sb_rx_len_ok:
+    ldr r0, [r6, #4]
+    ldrb r3, [r0, #1]
+    cmp r3, #125
+    bne sb_rx_original
+    ldr r2, [r4, #4]
+    cbz r2, sb_rx_original
+    ldr.w r2, [r2, #0x10c]
+    cbz r2, sb_rx_original
+    ldr r3, [r2, #8]
+    cbz r3, sb_rx_original
+    ldr r2, [r2, #4]
+    cbz r2, sb_rx_original
+    subs r3, r4, #8              @ r3 = sideband base
+    bl sb_handle_sysex           @ (r0=data, r1=len, r2=model, r3=sb)
+    cmp r0, #1
+    beq sb_rx_consumed
+sb_rx_original:
+    ldr r0, [r4, #8]
+    mov r1, r5
+    mov r2, r6
+    ldr r3, [r0]
+    ldr r3, [r3]
+    pop.w {r4, r5, r6, lr}
+    bx r3
+sb_rx_consumed:
+    pop {r4, r5, r6, pc}
+
+@ ----------------------------------------------------------------------------
+@ sb_handle_sysex(r0=data, r1=len, r2=model, r3=sb) -> r0 (1=consumed, 0=reject)
+@ ----------------------------------------------------------------------------
+sb_handle_sysex:
+    push {r4, r5, r6, r7, r8, r9, r10, r11, lr}
+    sub sp, #20                  @ [sp+0..11]=temp intervals, [sp+12]=new_mask13, [sp+16]=scaler_word
+    mov r4, r0                   @ data
+    mov r8, r1                   @ len
+    mov r5, r2                   @ model
+    mov r9, r3                   @ sb
+    @ Check signature F0 7D L P S and trailing F7
+    adr r7, sb_sysex_sig
+    movs r0, #0
+sb_sig_loop:
+    ldrb r2, [r4, r0]
+    ldrb r3, [r7, r0]
+    cmp r2, r3
+    bne sb_reject
+    adds r0, #1
+    cmp r0, #5
+    bne sb_sig_loop
+    subs r1, r8, #1
+    ldrb r2, [r4, r1]
+    cmp r2, #247
+    bne sb_reject
+    @ Check model not busy ([model+8] == 0)
+    ldr r0, [r5, #8]
+    cmp r0, #0
+    bne sb_reject
+    adr r6, sb_api_links         @ [0]=get, [4]=mutate, [8]=notify
+    ldrb r0, [r4, #5]            @ cmd
+    cmp r0, #1
+    beq sb_cmd_v1
+    cmp r0, #2
+    beq sb_cmd_v2
+    cmp r0, #3
+    beq sb_cmd_v3
+    b sb_reject
+
+sb_cmd_v1:
+    cmp r8, #9
+    bne sb_reject
+    ldrb r7, [r4, #6]            @ root
+    cmp r7, #11
+    bhi sb_reject
+    ldrb r10, [r4, #7]           @ scale_idx
+    cmp r10, #15
+    bhi sb_reject
+    ldrb.w r11, [r9, #0x14]      @ prev custom_active
+    movs r0, #0
+    strb.w r0, [r9, #0x14]       @ clear custom_active
+    mov r0, r5
+    movs r1, #0
+    ldr r3, [r6]
+    blx r3
+    ldrb r0, [r0]
+    cmp r0, r7
+    beq sb_v1_scale
+    mov r0, r5
+    movs r1, #0
+    ldr r3, [r6, #4]
+    blx r3
+    strb r7, [r0]
+sb_v1_scale:
+    mov r0, r5
+    movs r1, #1
+    ldr r3, [r6]
+    blx r3
+    ldrb r0, [r0]
+    cmp r0, r10
+    bne sb_v1_mutate_scale
+    cmp r11, #0
+    beq sb_publish
+sb_v1_mutate_scale:
+    mov r0, r5
+    movs r1, #1
+    ldr r3, [r6, #4]
+    blx r3
+    strb r10, [r0]
+    b sb_publish
+
+sb_cmd_v2:
+    cmp r8, #10
+    bne sb_reject
+    ldrb r7, [r4, #6]            @ root
+    cmp r7, #11
+    bhi sb_reject
+    ldrb r0, [r4, #7]            @ lo7
+    cmp r0, #127
+    bhi sb_reject
+    ldrb r1, [r4, #8]            @ hi5
+    cmp r1, #31
+    bhi sb_reject
+    orr.w r10, r0, r1, lsl #7    @ mask12
+    tst.w r10, #1                @ bit 0 (root) must be set
+    beq sb_reject
+    @ Build intervals[12] at sp+0..11, len in r11, scaler_word in r8
+    movs r11, #0                 @ len
+    movs r8, #0                  @ scaler_word
+    movs r0, #0                  @ semitone k=0..11
+sb_v2_loop:
+    movs r1, #1
+    lsls r1, r0
+    tst r10, r1
+    beq sb_v2_not_in
+    @ k is in scale: code=0, intervals[len++] = k
+    mov r2, sp
+    strb r0, [r2, r11]
+    adds r11, #1
+    b sb_v2_next
+sb_v2_not_in:
+    @ check (k-1) [k is always >= 1 here because bit 0 == 1]
+    subs r2, r0, #1
+    movs r1, #1
+    lsls r1, r2
+    tst r10, r1
+    beq sb_v2_try_plus1
+    movs r3, #1
+    b sb_v2_set_code
+sb_v2_try_plus1:
+    adds r2, r0, #1
+    cmp r2, #12
+    it ge
+    subge r2, #12
+    movs r1, #1
+    lsls r1, r2
+    tst r10, r1
+    beq sb_v2_try_plus2
+    movs r3, #2
+    b sb_v2_set_code
+sb_v2_try_plus2:
+    adds r2, r0, #2
+    cmp r2, #12
+    it ge
+    subge r2, #12
+    movs r1, #1
+    lsls r1, r2
+    tst r10, r1
+    beq sb_reject                @ gap > 4 semitones -> reject
+    movs r3, #3
+sb_v2_set_code:
+    lsls r2, r0, #1              @ 2*k
+    lsls r3, r2
+    orrs r8, r3
+sb_v2_next:
+    adds r0, #1
+    cmp r0, #12
+    bne sb_v2_loop
+    @ Zero-pad remaining slots of intervals[len..11]
+    mov r0, r11
+sb_v2_pad:
+    cmp r0, #12
+    bhs sb_v2_pad_done
+    mov r2, sp
+    movs r1, #0
+    strb r1, [r2, r0]
+    adds r0, #1
+    b sb_v2_pad
+sb_v2_pad_done:
+    orr.w r10, r10, #0x1000      @ mask13 = mask12 | 0x1000
+    @ Compare with current sideband state
+    ldrb.w r0, [r9, #0x14]       @ old custom_active
+    ldrh.w r1, [r9, #0x16]       @ old mask13
+    cmp r0, #1
+    bne sb_v2_changed
+    cmp r1, r10
+    beq sb_v2_check_root
+sb_v2_changed:
+    movs r0, #1
+    strb.w r0, [r9, #0x14]
+    strb.w r11, [r9, #0x15]
+    strh.w r10, [r9, #0x16]
+    str.w r8, [r9, #0x18]
+    movs r0, #0
+sb_v2_copy_iv:
+    mov r2, sp
+    ldrb r1, [r2, r0]
+    adds r3, r9, r0
+    strb.w r1, [r3, #0x1c]
+    adds r0, #1
+    cmp r0, #12
+    bne sb_v2_copy_iv
+    @ Touch property 1 with its own clamped (0..15) value to mark dirty safely
+    mov r0, r5
+    movs r1, #1
+    ldr r3, [r6]
+    blx r3
+    ldrb r0, [r0]
+    and r8, r0, #0x0f
+    mov r0, r5
+    movs r1, #1
+    ldr r3, [r6, #4]
+    blx r3
+    strb r8, [r0]
+sb_v2_check_root:
+    mov r0, r5
+    movs r1, #0
+    ldr r3, [r6]
+    blx r3
+    ldrb r0, [r0]
+    cmp r0, r7
+    beq sb_publish
+    mov r0, r5
+    movs r1, #0
+    ldr r3, [r6, #4]
+    blx r3
+    strb r7, [r0]
+    b sb_publish
+
+sb_cmd_v3:
+    cmp r8, #20
+    bne sb_reject
+    ldrb r7, [r4, #6]            @ color_mode 0..3
+    cmp r7, #3
+    bhi sb_reject
+    movs r0, #0
+sb_v3_val:
+    adds r1, r4, r0
+    ldrb r2, [r1, #7]
+    cmp r2, #127
+    bhi sb_reject
+    adds r0, #1
+    cmp r0, #12
+    bne sb_v3_val
+    @ Check if color_mode or any palette byte changed
+    ldrb.w r0, [r9, #0x28]
+    cmp r0, r7
+    bne sb_v3_apply
+    movs r0, #0
+sb_v3_cmp:
+    adds r1, r4, r0
+    ldrb r2, [r1, #7]
+    adds r3, r9, r0
+    ldrb.w r1, [r3, #0x29]
+    cmp r2, r1
+    bne sb_v3_apply
+    adds r0, #1
+    cmp r0, #12
+    bne sb_v3_cmp
+    b sb_done_ok                 @ unchanged, no repaint needed
+sb_v3_apply:
+    strb.w r7, [r9, #0x28]
+    movs r0, #0
+sb_v3_copy:
+    adds r1, r4, r0
+    ldrb r2, [r1, #7]
+    adds r3, r9, r0
+    strb.w r2, [r3, #0x29]
+    adds r0, #1
+    cmp r0, #12
+    bne sb_v3_copy
+    @ Trigger property 1 notification (keeping property[1] in 0..15) so NoteModePadView repaints
+    mov r0, r5
+    movs r1, #1
+    ldr r3, [r6]
+    blx r3
+    ldrb r0, [r0]
+    and r8, r0, #0x0f
+    mov r0, r5
+    movs r1, #1
+    ldr r3, [r6, #4]
+    blx r3
+    strb r8, [r0]
+
+sb_publish:
+    ldr r0, [r5, #8]
+    cmp r0, #0
+    beq sb_done_ok
+    mov r0, r5
+    ldr r3, [r6, #8]
+    blx r3
+sb_done_ok:
+    movs r0, #1
+    b sb_finish
+sb_reject:
+    movs r0, #0
+sb_finish:
+    add sp, #20
+    pop {r4, r5, r6, r7, r8, r9, r10, r11, pc}
+
+.align 2
+sb_sysex_sig:
+    .byte 240, 125, 76, 80, 83
+.align 2
+
+@ ----------------------------------------------------------------------------
+@ Helper: return sb pointer in r0 (or 0 if uninitialized)
+@ ----------------------------------------------------------------------------
+sb_get_sb:
+    ldr r0, sb_global_slot
+    ldr r0, [r0]
+    bx lr
+
+@ ----------------------------------------------------------------------------
+@ Hook for Scaler::configure (0x4f96): inputs r1=scale_idx; outputs r1=scaler_word, r7=1
+@ Preserves r0, r2, r3, r4, r5, r6, r8..r11
+@ ----------------------------------------------------------------------------
+sb_scaler_word:
+    push {r0, r2, lr}
+    bl sb_get_sb
+    cbz r0, sb_sw_stock
+    ldrb r2, [r0, #0x14]
+    cbz r2, sb_sw_stock
+    ldr r1, [r0, #0x18]
+    b sb_sw_done
+sb_sw_stock:
+    ldr r0, sb_scaler_table
+    and r1, r1, #0x0f
+    ldr.w r1, [r0, r1, lsl #2]
+sb_sw_done:
+    movs r7, #1
+    pop {r0, r2, pc}
+
+@ ----------------------------------------------------------------------------
+@ Hook for all 15 mask13 switches: input r0=scale_idx, output r0=mask13
+@ Preserves r1..r11
+@ ----------------------------------------------------------------------------
+sb_get_mask13:
+    push {r1, r2, lr}
+    mov r2, r0
+    bl sb_get_sb
+    cbz r0, sb_m13_stock
+    ldrb r1, [r0, #0x14]
+    cbz r1, sb_m13_stock
+    ldrh r0, [r0, #0x16]
+    pop {r1, r2, pc}
+sb_m13_stock:
+    and r2, r2, #0x0f
+    adr r1, sb_stock_masks13
+    lsls r2, r2, #1
+    ldrh r0, [r1, r2]
+    pop {r1, r2, pc}
+
+@ ----------------------------------------------------------------------------
+@ Hook for NoteModePadView interval ptr (0x2b2b4): r0=scale_idx, r5=0x0807667c
+@ Output: r0 = ptr to 7/12-byte interval array. Preserves r1..r11
+@ ----------------------------------------------------------------------------
+sb_note_interval_ptr:
+    push {r1, r2, lr}
+    mov r2, r0
+    bl sb_get_sb
+    cbz r0, sb_nip_stock
+    ldrb r1, [r0, #0x14]
+    cbz r1, sb_nip_stock
+    adds r0, r0, #0x1c
+    pop {r1, r2, pc}
+sb_nip_stock:
+    rsb r2, r2, r2, lsl #3
+    adds r0, r5, r2
+    pop {r1, r2, pc}
+
+@ ----------------------------------------------------------------------------
+@ Hook for ChordModeModelController voicing (0x2bf66): r4=scale_len
+@ Sets r7=voicing_table[5], sb=0x080748e8. Preserves r0..r6, r8, sl
+@ ----------------------------------------------------------------------------
+sb_chord_voicing:
+    ldr.w sb, sb_chord_table
+    cmp r4, #5
+    blo sb_cv_lt5
+    cmp r4, #12
+    bhi sb_cv_clamp
+    subs r7, r4, #5
+    b sb_cv_idx
+sb_cv_lt5:
+    movs r7, #8                  @ fallback linear [0,1,2,3,4]
+    b sb_cv_idx
+sb_cv_clamp:
+    movs r7, #7                  @ len 12 -> idx 7
+sb_cv_idx:
+    add.w r7, r7, r7, lsl #2     @ r7 * 5
+    adr r12, sb_chord_voicing_tbl
+    add r7, r12
+    bx lr
+
+.align 2
+sb_chord_voicing_tbl:
+    .byte 0, 4, 7, 3, 6          @ len 5
+    .byte 0, 4, 8, 5, 10         @ len 6
+    .byte 0, 4, 9, 6, 11         @ len 7
+    .byte 0, 4, 10, 6, 12        @ len 8
+    .byte 0, 5, 11, 7, 13        @ len 9
+    .byte 0, 6, 13, 8, 15        @ len 10
+    .byte 0, 6, 14, 9, 16        @ len 11
+    .byte 0, 7, 16, 10, 19       @ len 12
+    .byte 0, 1, 2, 3, 4          @ len < 5
+.align 2
+
+@ ----------------------------------------------------------------------------
+@ Hook for ChordModeModelController interval ptr (0x2bfae): r5=scale_idx, sb=0x080748e8
+@ Output: r5 = ptr to 7/12-byte interval array. Preserves r0..r4, r6..r11
+@ ----------------------------------------------------------------------------
+sb_chord_interval_ptr:
+    push {r0, r1, r2, lr}
+    mov r2, r5
+    bl sb_get_sb
+    cbz r0, sb_cip_stock
+    ldrb r1, [r0, #0x14]
+    cbz r1, sb_cip_stock
+    adds r5, r0, #0x1c
+    pop {r0, r1, r2, pc}
+sb_cip_stock:
+    rsb r2, r2, r2, lsl #3
+    add.w r5, sb, r2
+    pop {r0, r1, r2, pc}
+
+@ ----------------------------------------------------------------------------
+@ Hook for ScaleTypeSelectView::onPress (0x2df44): r4=view, r5=pressed_idx, r2=cur_idx
+@ Clears custom_active if active (forcing reload even if r5==r2).
+@ If not custom and r5==r2, returns directly to 0x0803df5f (skip exit); else returns normally.
+@ ----------------------------------------------------------------------------
+sb_manual_scale_check:
+    push {r0, r1, r3, lr}
+    bl sb_get_sb
+    cbz r0, sb_msc_cmp
+    ldrb r1, [r0, #0x14]
+    cbz r1, sb_msc_cmp
+    movs r1, #0
+    strb r1, [r0, #0x14]
+    pop {r0, r1, r3, pc}
+sb_msc_cmp:
+    cmp r5, r2
+    bne sb_msc_proceed
+    ldr r0, sb_msc_skip_addr
+    str r0, [sp, #12]
+sb_msc_proceed:
+    pop {r0, r1, r3, pc}
+.align 2
+sb_msc_skip_addr:
+    .word 0x0803df5f
+
+@ ----------------------------------------------------------------------------
+@ Hook for Sequencer Play Area (0x4a08): r6 = PlayArea obj, [sp] = scale_len
+@ Returns r0 = 0 if scale_len <= 7 (run stock loop), or r0 = 1 if handled here.
+@ Preserves r4..r11 when returning 0.
+@ ----------------------------------------------------------------------------
+sb_playarea_hook:
+    ldr r0, [sp]                 @ scale_len stored at 0x49e2 (note: caller hasn't pushed lr yet, stack top IS [sp]!)
+    cmp r0, #8
+    bhs sb_pa_handle
+    movs r0, #0
+    bx lr
+sb_pa_handle:
+    push {r4, r5, r7, r8, r9, r10, r11, lr}
+    mov r8, r0                   @ scale_len (>= 8)
+    @ Fetch active mask13 (custom or stock)
+    ldr r0, [r6, #8]
+    movs r1, #1
+    ldr r3, sb_api_links
+    blx r3
+    ldrb r0, [r0]
+    bl sb_get_mask13
+    mov r9, r0                   @ mask13
+    cmp r8, #8
+    bne sb_pa_ge9
+    @ --- 8-note scale: 15 rows (r7=0..14), 8 exact columns per row (bits 0..11, omit bit 12) ---
+    movs r7, #0                  @ row 0..14
+    movs r5, #0x90               @ base note 144 descending by 12
+sb_pa8_row:
+    movs r10, #0                 @ col 0..7
+    movs r4, #0                  @ semitone 0..11
+sb_pa8_semi:
+    movs r1, #1
+    lsls r1, r4
+    tst r9, r1
+    beq sb_pa8_next_s
+    adds r0, r5, r4              @ note
+    subs r2, r0, #1
+    cmp r2, #0x96
+    bhs sb_pa8_inc_col
+    lsls r1, r7, #3
+    adds r1, r1, #8              @ row*8 + 8 (matches stock r8 starting at 8)
+    adds r1, r1, r10
+    add.w r3, r6, #0x24
+    strb r0, [r3, r1]
+    adds r3, r6, r0
+    ldrb.w r2, [r3, #0x104]
+    cmp r2, #0xff
+    it eq
+    strbeq r1, [r3, #0x104]
+sb_pa8_inc_col:
+    adds r10, #1
+sb_pa8_next_s:
+    adds r4, #1
+    cmp r4, #12
+    blt sb_pa8_semi
+    subs r5, #12
+    adds r7, #1
+    cmp r7, #15
+    blt sb_pa8_row
+    b sb_pa_done
+
+sb_pa_ge9:
+    @ --- 9..12-note scale: sequential packer across rows within 224B grid (idx 8..223) ---
+    movs r10, #8                 @ grid index 8..223
+    movs r5, #0x90               @ base note 144 descending by 12
+sb_pa9_oct:
+    movs r4, #0
+sb_pa9_semi:
+    movs r1, #1
+    lsls r1, r4
+    tst r9, r1
+    beq sb_pa9_next_s
+    adds r0, r5, r4
+    subs r2, r0, #1
+    cmp r2, #0x96
+    bhs sb_pa9_next_s
+    cmp r10, #0xe0
+    bhs sb_pa_done
+    add.w r3, r6, #0x24
+    strb r0, [r3, r10]
+    adds r3, r6, r0
+    ldrb.w r2, [r3, #0x104]
+    cmp r2, #0xff
+    it eq
+    strbeq r10, [r3, #0x104]
+    adds r10, #1
+sb_pa9_next_s:
+    adds r4, #1
+    cmp r4, #12
+    blt sb_pa9_semi
+    subs r5, #12
+    cmp r5, #0
+    bge sb_pa9_oct
+
+sb_pa_done:
+    movs r0, #1
+    pop {r4, r5, r7, r8, r9, r10, r11, pc}
+
+@ ----------------------------------------------------------------------------
+@ Note Mode Coloring:
+@   sb_note_color_packed(r0=rel_semitone, r1=raw_note, r2=scale_model) -> r0
+@   If color_mode == 0: returns 3 (root) or 4 (in-scale), upper byte 0 -> mode 6
+@   If color_mode 1..3: returns (palette[idx] & 0x7f) | (4 << 8) -> mode 4
+@   Preserves r4..r11
+@ ----------------------------------------------------------------------------
+sb_note_color_packed:
+    push {r4, r5, r6, r7, lr}
+    mov r4, r0                   @ rel_semitone (could be signed if <0, normalize)
+    mov r5, r1                   @ raw_note
+    mov r6, r2                   @ scale_model
+    cmp r4, #0
+    bge sb_nc_norm_ok
+    adds r4, #12
+sb_nc_norm_ok:
+    cmp r4, #12
+    it ge
+    subge r4, #12
+    bl sb_get_sb
+    mov r7, r0
+    cbz r7, sb_nc_stock
+    ldrb r3, [r7, #0x28]         @ color_mode
+    cbz r3, sb_nc_stock
+    cmp r3, #1
+    beq sb_nc_degree
+    cmp r3, #2
+    beq sb_nc_interval
+    @ color_mode == 3: absolute pitch class (raw_note % 12)
+    mov r0, r5
+sb_nc_mod12:
+    cmp r0, #12
+    blt sb_nc_mod12_done
+    subs r0, #12
+    b sb_nc_mod12
+sb_nc_mod12_done:
+    adds r1, r7, r0
+    ldrb r0, [r1, #0x29]
+    orr r0, r0, #0x400
+    pop {r4, r5, r6, r7, pc}
+
+sb_nc_interval:
+    adds r1, r7, r4
+    ldrb r0, [r1, #0x29]
+    orr r0, r0, #0x400
+    pop {r4, r5, r6, r7, pc}
+
+sb_nc_degree:
+    @ Need mask13: if custom_active, [r7+0x16]; else stock from scale_model property 1
+    ldrb r0, [r7, #0x14]
+    cbz r0, sb_nc_deg_stock
+    ldrh r0, [r7, #0x16]
+    b sb_nc_deg_calc
+sb_nc_deg_stock:
+    mov r0, r6
+    movs r1, #1
+    ldr r3, sb_api_links
+    blx r3
+    ldrb r0, [r0]
+    bl sb_get_mask13
+sb_nc_deg_calc:
+    @ count set bits below rel_semitone: popcount(mask13 & ((1 << rel_semitone) - 1))
+    movs r1, #1
+    lsls r1, r4
+    subs r1, #1
+    ands r0, r1
+    ldr r3, sb_popcount_fn
+    blx r3                       @ NoteModePadView popcount
+    cmp r0, #11
+    it hi
+    movhi r0, #11
+    adds r1, r7, r0
+    ldrb r0, [r1, #0x29]
+    orr r0, r0, #0x400
+    pop {r4, r5, r6, r7, pc}
+
+sb_nc_stock:
+    cmp r4, #0
+    ite ne
+    movne r0, #4
+    moveq r0, #3
+    pop {r4, r5, r6, r7, pc}
+
+@ ----------------------------------------------------------------------------
+@ Write packed LED color (r0=packed, r1=led_ptr). Preserves r4..r11.
+@ ----------------------------------------------------------------------------
+sb_write_led_packed:
+    lsrs r2, r0, #8
+    cbnz r2, sb_wlp_custom
+    movs r2, #6
+    b sb_wlp_store
+sb_wlp_custom:
+    and r0, r0, #0x7f
+sb_wlp_store:
+    ldrb r3, [r1, #2]
+    strb r0, [r1]
+    movs r0, #0
+    strb r0, [r1, #1]
+    and r3, r3, #0xfe
+    strb r3, [r1, #2]
+    strb r2, [r1, #2]
+    bx lr
+
+@ ----------------------------------------------------------------------------
+@ Pad release / highlight restore (0x2a6cc):
+@ Inputs: r0=rel_semitone, r8=NoteModePadView*, r6=pad_idx
+@ Output: r5=palette_index (0..127). Preserves r4, r6, r7, r8..r11
+@ ----------------------------------------------------------------------------
+sb_note_release_color:
+    push {r4, lr}
+    add.w r1, r8, r6
+    ldrb r1, [r1, #0x14]         @ raw_note
+    ldr.w r2, [r8, #0x12c]       @ scale_model
+    bl sb_note_color_packed
+    lsrs r1, r0, #8
+    cbz r1, sb_nrc_stock
+    and r5, r0, #0x7f
+    pop {r4, pc}
+sb_nrc_stock:
+    cmp r0, #3
+    ite eq
+    moveq r5, #94
+    movne r5, #36
+    pop {r4, pc}

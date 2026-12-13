@@ -1,0 +1,69 @@
+# ScaleBridge V2 Experimental Protocol & Firmware Engine
+
+This document specifies the experimental V2 extensions implemented on the `exp/full-live-scales` branch (`ScaleBridge/v2_engine.s`, `build_v2_exp.py`, and `LPP3_NativeLab/protocol.py`).
+
+> **Verification status:** Verified offline in Unicorn ARM Thumb emulation across 192 RC1 pairs, all 420 Ableton Live 13 scale×root pairs (`35 × 12`), and all 4 Note Mode color modes. **Not yet tested or flashed on physical hardware.**
+
+## 1. SysEx Protocol (`Port 3`, Manufacturer `0x7D`, Signature `'L' 'P' 'S'`)
+
+### `LPS\x01` — Native Scale Index (9 bytes, RC1 compatible)
+
+```text
+F0 7D 4C 50 53 01 <root: 0..11> <scale_idx: 0..15> F7
+```
+
+- Selects one of Novation build 483's 16 built-in scale patterns.
+- Clears `custom_active = 0` in the RAM sideband and updates `model.property[0..1]`.
+
+### `LPS\x02` — Custom 12-Bit Scale (10 bytes)
+
+```text
+F0 7D 4C 50 53 02 <root: 0..11> <mask_lo7: 0..127> <mask_hi5: 0..31> F7
+```
+
+- `mask12 = mask_lo7 | (mask_hi5 << 7)` (bit `n` = semitone `n` above `root`; bit `0` must be `1`).
+- Computes the 24-bit `Scaler` word (`0 = in-scale`, `1 = -1st`, `2 = +1st`, `3 = +2st`) inside the firmware; frames whose maximum cyclic gap exceeds `4` semitones are rejected (`0`, no state change).
+- Stores the custom scale (`custom_active = 1`, `custom_len`, `custom_mask13`, `custom_scaler_word`, `custom_intervals[12]`) in the 64-byte RAM sideband while keeping `model.property[1]` and `mirror[1]` strictly within `0..15`.
+
+### `LPS\x03` — Note Mode Color Palette (20 bytes)
+
+```text
+F0 7D 4C 50 53 03 <color_mode: 0..3> <c0..c11: 0..127> F7
+```
+
+Selects how `NoteModePadView` colors lit pads (both Scale and Chromatic layouts, including press/release restoration):
+
+| `color_mode` | Name | Mapping | Notes |
+| ---: | --- | --- | --- |
+| `0` | `COLOR_NATIVE` | Stock Novation (`root=94`, `scale=36`) | Ignores `c0..c11`; renders via native mode `6` |
+| `1` | `COLOR_BY_DEGREE` | `c[degree]` (`0..scale_len-1`) | Works for 5–10 note scales; out-of-scale pads stay off in Chromatic |
+| `2` | `COLOR_BY_INTERVAL` | `c[(note - root) % 12]` (`0..11`) | Relative chromatic interval color from root |
+| `3` | `COLOR_BY_PITCH_CLASS` | `c[note % 12]` (`0=C .. 11=B`) | Fixed absolute pitch colors (ROLI Rainbow style) across root changes |
+
+In modes `1..3`, colors are written using Novation's native 0..127 palette mode (`mode=4`).
+
+Default presets in `LPP3_NativeLab/protocol.py`:
+
+- `PALETTE_DEGREE_VIVID = (94, 45, 5, 9, 13, 21, 37, 53, 17, 33, 49, 3)`
+- `PALETTE_INTERVAL_VIVID = (94, 57, 45, 5, 9, 13, 60, 21, 33, 37, 49, 53)`
+- `PALETTE_ROLI_RAINBOW = (5, 60, 9, 96, 13, 21, 29, 37, 41, 45, 49, 53)`
+
+## 2. Firmware Hooks & Safety Guarantees
+
+- **RAM Sideband**: Boot allocation at `0x4d04e` expands from `8` bytes (`20`-byte adapter) to `64` bytes, anchored by the existing global adapter pointer at `0x200007c0`.
+- **Bounds safety**: `ScaleTypeSelectView::onChange` (`0x2df7c`) indexes a 16-pad LED buffer without bounds checking and project save writes `mirror[1]` to `USER[77]`. `model.property[1]` is never set above `15`. Pressing any scale pad on the controller clears `custom_active = 0` (`0x2df44`).
+- **Engines patched**:
+  - `Scaler::configure` (`0x4f96`) -> feeds `Sequencer` Scale tracks and `Note` quantize/filter.
+  - All `15` inlined 13-bit mask switches (`movw #0x15ad`) -> `Note` Scale/Chromatic, `Note` highlight/overlap, `Chord`, `Sequencer Play Area`, `ScaleRootSelectView`.
+  - `NoteModePadView` interval table (`0x2b2b4`), LED builders (`0x2ae62`, `0x2b42c`), and release restore (`0x2a6cc`).
+  - `ChordModeModelController` voicing table (`0x2bf66`, removing the `len 5..8` assert trap at `0x2bf84`) and interval table (`0x2bfae`).
+  - `Sequencer Play Area` (`0x4a08`): delegates `<= 7`-note scales to stock layout, maps `8`-note scales as 8 columns/row (no duplicate column), and packs `9–10`-note scales sequentially within the existing `224`-byte grid buffer.
+
+## 3. Offline Emulation Results (`test_v2_exp.py`)
+
+Executed via `uv run --python 3.12 --with keystone-engine --with unicorn python -B test_v2_exp.py`:
+
+- **Build**: `1,436` bytes of Thumb-2 extension code in free flash (`0x6c000`), `1,681` changed decoded bytes, bitwise CRC-32 and `14,338` SysEx frames validated.
+- **RC1 parity**: `192` root×scale pairs + repeat suppression + early-frame & port filtering.
+- **Full Live 13 coverage**: All `35` scales × `12` roots (`420` pairs) passed with zero `0x40ea` firmware assertions across `Scaler`, `NoteModePadView` (Scale & Chromatic), `ChordModeModelController`, `Sequencer Play Area`, `ScaleRootSelectView`, and `ScaleTypeSelectView` safety.
+- **Note Mode coloring**: All 4 `color_mode` values (`0..3`), press/release restoration, and invalid `LPS\x03` frame rejections verified.

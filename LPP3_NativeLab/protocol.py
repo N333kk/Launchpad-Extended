@@ -1,5 +1,6 @@
-"""Experimental host encoder: exact intervals measured in 483, not names."""
-SCALES={
+"""Host encoder for ScaleBridge Native: build 483 native indices, 12-bit custom scales, and Note Mode palettes."""
+
+SCALES = {
     (0, 2, 3, 5, 7, 8, 10): 0,
     (0, 2, 4, 5, 7, 9, 11): 1,
     (0, 2, 3, 5, 7, 9, 10): 2,
@@ -17,8 +18,76 @@ SCALES={
     (0, 2, 4, 6, 8, 10): 14,
     (0, 2, 3, 7, 8): 15,
 }
-def encode(root,intervals):
-    steps=tuple(intervals)
-    if type(root)!=int or not 0<=root<12 or steps not in SCALES:
+
+COLOR_NATIVE = 0
+COLOR_BY_DEGREE = 1
+COLOR_BY_INTERVAL = 2
+COLOR_BY_PITCH_CLASS = 3
+
+PALETTE_DEGREE_VIVID = (94, 45, 5, 9, 13, 21, 37, 53, 17, 33, 49, 3)
+PALETTE_INTERVAL_VIVID = (94, 57, 45, 5, 9, 13, 60, 21, 33, 37, 49, 53)
+PALETTE_ROLI_RAINBOW = (5, 60, 9, 96, 13, 21, 29, 37, 41, 45, 49, 53)
+
+
+def _validate_root(root):
+    if type(root) is not int or not 0 <= root < 12:
+        raise ValueError('unsupported root note')
+
+
+def _validate_custom_intervals(intervals):
+    steps = tuple(intervals)
+    if not steps or steps[0] != 0 or any(type(s) is not int or not 0 <= s < 12 for s in steps):
+        raise ValueError('unsupported scale intervals')
+    if tuple(sorted(set(steps))) != steps:
+        raise ValueError('intervals must be strictly increasing')
+    extended = steps + (12,)
+    if max(b - a for a, b in zip(extended, extended[1:])) > 4:
+        raise ValueError('scale gap exceeds 4 semitones')
+    return steps
+
+
+def encode_v1(root, intervals):
+    """Encode a stock build-483 scale index into the 9-byte LPS\\x01 SysEx message."""
+    _validate_root(root)
+    steps = tuple(intervals)
+    if steps not in SCALES:
         raise ValueError('unsupported scale or tonic')
-    return bytes([240,125,76,80,83,1,root,SCALES[steps],247])
+    return bytes([240, 125, 76, 80, 83, 1, root, SCALES[steps], 247])
+
+
+def encode_custom(root, intervals):
+    """Encode any 12-TET scale (max cyclic gap <= 4) into the 10-byte LPS\\x02 SysEx message."""
+    _validate_root(root)
+    steps = _validate_custom_intervals(intervals)
+    mask = 0
+    for step in steps:
+        mask |= 1 << step
+    return bytes([240, 125, 76, 80, 83, 2, root, mask & 0x7F, (mask >> 7) & 0x1F, 247])
+
+
+def encode(root, intervals):
+    """Encode root and intervals using LPS\\x01 for native scales or LPS\\x02 otherwise."""
+    steps = tuple(intervals)
+    if steps in SCALES:
+        return encode_v1(root, steps)
+    return encode_custom(root, steps)
+
+
+def encode_palette(mode, colors=None):
+    """Encode a Note Mode LED coloring palette into the 20-byte LPS\\x03 SysEx message."""
+    if type(mode) is not int or not 0 <= mode <= 3:
+        raise ValueError('unsupported color mode')
+    if colors is None:
+        if mode == COLOR_NATIVE:
+            palette = (0,) * 12
+        elif mode == COLOR_BY_DEGREE:
+            palette = PALETTE_DEGREE_VIVID
+        elif mode == COLOR_BY_INTERVAL:
+            palette = PALETTE_INTERVAL_VIVID
+        else:
+            palette = PALETTE_ROLI_RAINBOW
+    else:
+        palette = tuple(colors)
+        if len(palette) != 12 or any(type(c) is not int or not 0 <= c < 128 for c in palette):
+            raise ValueError('palette must contain 12 integers in 0..127')
+    return bytes([240, 125, 76, 80, 83, 3, mode, *palette, 247])
