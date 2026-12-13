@@ -746,3 +746,126 @@ sb_nrc_stock:
     moveq r5, #94
     movne r5, #36
     pop {r4, pc}
+
+@ ----------------------------------------------------------------------------
+@ Sequencer Play Area Coloring:
+@   sb_pa_idle_color(r0=is_root_dup, r1=perf_view, r2=pad_idx) -> r0
+@   Returns stock theme index (< 0x100) for color_mode==0, Drum tracks (type==0),
+@   or out-of-scale Chromatic track pads; returns (palette[idx] & 0x7f) | 0x400
+@   for idle Scale track pads (type==1) and in-scale Chromatic pads (type==2).
+@   Preserves r4..r11.
+@ ----------------------------------------------------------------------------
+sb_pa_idle_color:
+    push {r4, r5, r6, r7, r8, lr}
+    mov r4, r0                   @ is_root_dup
+    mov r5, r1                   @ perf_view
+    mov r6, r2                   @ pad_idx
+    bl sb_get_sb
+    cbz r0, sb_paic_stock
+    ldrb r1, [r0, #0x28]         @ color_mode
+    cbz r1, sb_paic_stock
+    ldr r7, [r5, #0x48]          @ PlayArea*
+    @ Resolve active track_type = get_prop(tracks_arr[track_idx * stride], 1)
+    ldr r0, [r7, #0x20]
+    movs r1, #0
+    ldr r3, sb_pa_get_prop
+    blx r3
+    ldrb r0, [r0]                @ track_idx
+    ldr r1, [r7, #0x14]          @ stride
+    ldr r2, [r7, #0x1c]          @ tracks_arr
+    muls r0, r1, r0
+    ldr r0, [r2, r0]             @ track_props
+    movs r1, #1
+    ldr r3, sb_pa_get_prop
+    blx r3
+    ldrb.w r8, [r0]              @ track_type: 0=Drum, 1=Scale, 2=Chromatic
+    cmp.w r8, #0
+    beq sb_paic_stock
+    @ Compute raw_rel = grid[pad_idx] and rel_semitone = raw_rel % 12
+    add.w r1, r7, #0x24
+    ldrb r1, [r1, r6]            @ raw_rel
+    mov r0, r1
+sb_paic_mod12:
+    cmp r0, #12
+    blt sb_paic_mod12_done
+    subs r0, #12
+    b sb_paic_mod12
+sb_paic_mod12_done:
+    cmp.w r8, #2
+    bne sb_paic_color
+    @ Chromatic Play Area: color only in-scale semitones, keep out-of-scale stock
+    push {r0, r1}
+    ldr r0, [r7, #8]
+    movs r1, #1
+    ldr r3, sb_pa_get_prop
+    blx r3
+    ldrb r0, [r0]
+    bl sb_get_mask13
+    pop {r2, r3}                 @ r2=rel_semitone, r3=raw_rel (ascending pop)
+    movs r1, #1
+    lsls r1, r2
+    tst r0, r1
+    beq sb_paic_stock
+    mov r0, r2
+    mov r1, r3
+sb_paic_color:
+    ldr r2, [r7, #0x10]          @ root_ptr
+    ldrsb r2, [r2]               @ root
+    adds r1, r1, r2              @ actual_note (same +12 offset as NoteModePadView)
+    ldr r2, [r7, #8]             @ scale_model
+    bl sb_note_color_packed
+    pop {r4, r5, r6, r7, r8, pc}
+sb_paic_stock:
+    ldr r0, [r5, #0x44]
+    movs r1, #0
+    ldr r3, sb_pa_get_prop
+    blx r3
+    ldrb r0, [r0]
+    ldr r1, sb_pa_track_colors
+    cmp r4, #0
+    it ne
+    addne r1, r1, #4
+    ldrb r0, [r1, r0]
+    pop {r4, r5, r6, r7, r8, pc}
+
+.align 2
+sb_pa_get_prop:
+    .word 0x0801437f
+sb_pa_track_colors:
+    .word 0x08011350
+
+@ ----------------------------------------------------------------------------
+@ Apply packed Play Area LED color to primary pad and duplicate pad (if != 0xff)
+@ Inputs: r0=packed_color, r1=pad_idx, r2=perf_view. Preserves r4..r11.
+@ ----------------------------------------------------------------------------
+sb_pa_apply_led:
+    push {r4, r5, r6, lr}
+    lsrs r3, r0, #8
+    cbnz r3, sb_paal_custom
+    and r0, r0, #0xff
+    movs r3, #0
+    b sb_paal_write
+sb_paal_custom:
+    and r0, r0, #0x7f
+    movs r3, #4
+sb_paal_write:
+    ldr r4, [r2, #4]
+    ldr r4, [r4]                 @ led_buf
+    add.w r5, r1, r1, lsl #1     @ pad_idx * 3
+    adds r5, r4, r5
+    movs r6, #0
+    strb r0, [r5]
+    strb r6, [r5, #1]
+    strb r3, [r5, #2]
+    ldr r5, [r2, #0x48]          @ PlayArea*
+    addw r5, r5, #0x19b
+    ldrb r1, [r5, r1]            @ dup_idx
+    cmp r1, #0xff
+    beq sb_paal_done
+    add.w r5, r1, r1, lsl #1
+    adds r5, r4, r5
+    strb r0, [r5]
+    strb r6, [r5, #1]
+    strb r3, [r5, #2]
+sb_paal_done:
+    pop {r4, r5, r6, pc}

@@ -1,4 +1,4 @@
-"""Host encoder for ScaleBridge Native: build 483 native indices, 12-bit custom scales, and Note Mode palettes."""
+"""Host encoder for ScaleBridge Native: build 483 native indices, 12-bit custom scales, and LED color palettes."""
 
 SCALES = {
     (0, 2, 3, 5, 7, 8, 10): 0,
@@ -74,7 +74,7 @@ def encode(root, intervals):
 
 
 def encode_palette(mode, colors=None):
-    """Encode a Note Mode LED coloring palette into the 20-byte LPS\\x03 SysEx message."""
+    """Encode a Note Mode and Sequencer Play Area LED coloring palette into the 20-byte LPS\\x03 SysEx message."""
     if type(mode) is not int or not 0 <= mode <= 3:
         raise ValueError('unsupported color mode')
     if colors is None:

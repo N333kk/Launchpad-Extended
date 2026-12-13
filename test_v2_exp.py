@@ -6,6 +6,8 @@ Validates:
   Chord Mode (including 8/9/10-note scales with zero asserts), Sequencer Play Area,
   ScaleRootSelectView, and ScaleTypeSelectView safety
 - Per-note / per-degree / ROLI Rainbow LED coloring in Note Mode (render + press/release)
+  and Sequencer Play Area (Scale/Chromatic/Drum tracks, playing/out-of-range/dup_map)
+- Simulated LPP3_NativeLab Remote Script default COLOR_BY_DEGREE & live scale emission
 """
 from __future__ import annotations
 
@@ -61,6 +63,20 @@ def run_suite() -> None:
 
     play_area = ram + 0x12000       # 0x300 bytes
     play_notify = ram + 0x12400
+    pa_track_idx_model = ram + 0x12500
+    pa_tracks_arr = ram + 0x12520   # 4 pointers
+    pa_track_props = [ram + 0x12540 + 0x20 * i for i in range(4)]
+
+    perf_view = ram + 0x15000       # 0x100 bytes
+    perf_led_holder = ram + 0x15200
+    perf_leds = ram + 0x15210       # 224 * 3 = 672 bytes
+    perf_tracks = ram + 0x15600     # 4 * 0x20 bytes
+    perf_step_model = ram + 0x15700
+    perf_playing_model = ram + 0x15740
+    perf_playing_bits = ram + 0x15760
+    perf_mode_model = ram + 0x15780
+    perf_view_step_en = ram + 0x157A0
+    perf_pat_model = ram + 0x157C0
 
     root_view = ram + 0x13000
     root_led_holder = ram + 0x13100
@@ -172,7 +188,51 @@ def run_suite() -> None:
 
     put(play_area + 4, play_notify)
     put(play_area + 8, scale_model)
+    put(play_area + 0x0C, ctrl + 0x0C)          # Scaler*
+    put(play_area + 0x10, ctrl + 0x14)          # root_ptr (ScaleController + 0x14)
+    put(play_area + 0x14, 4)                    # track pointer stride
+    put(play_area + 0x18, 4)                    # num_tracks
+    put(play_area + 0x1C, pa_tracks_arr)
+    put(play_area + 0x20, pa_track_idx_model)
     put(play_notify, 4, 0, 0, 0, 0)
+    # 1-byte Property(0) = 0 in test stub: [0x104, 0, 0, val_ptr, 0], with val_ptr storing 1 byte
+    pa_vals = ram + 0x12600
+    put(pa_vals, 0, 1, 2, 0)                    # [0]=0 (Drum), [4]=1 (Scale), [8]=2 (Chromatic)
+    # Note: 0x437e reads [model+0xc] -> ptr, returns ptr + prop_idx.
+    # For pa_track_idx_model prop0 = 1 (Scale track by default)
+    put(pa_track_idx_model, 0x104, 0, 0, pa_vals + 4)
+    for t_i, t_addr in enumerate(pa_track_props):
+        # Model properties are 4-byte aligned slots (0x4390: add.w r0, r0, r1, lsl #2): prop0=0, prop1=track_type
+        t_type = 0 if t_i == 0 else (2 if t_i == 2 else 1)
+        put(pa_vals + 0x20 + 8 * t_i, 0, t_type)
+        put(t_addr, 0x104, 0, 0, pa_vals + 0x20 + 8 * t_i)
+        put(pa_tracks_arr + 4 * t_i, t_addr)
+
+    # Setup PerformancePadView (Sequencer Play Area view)
+    put(perf_led_holder, perf_leds)
+    u.mem_write(pa_vals + 0x60, b'\x00' * 48)
+    put(pa_vals + 0x90, 2)                       # track_mode_prop != 0 -> skips playing wait unless cleared
+    put(perf_step_model, 0x104, 0, 0, pa_vals + 0x60)
+    put(perf_mode_model, 0x104, 0, 0, pa_vals + 0x90)
+    put(perf_view_step_en, 0x104, 0, 0, pa_vals + 0x60)
+    put(perf_pat_model, 0x104, 0, 0, pa_vals + 0x60)
+    put(perf_playing_model, 0x104, 0, 0, perf_playing_bits)
+    put(perf_playing_bits, 0, 0, 0, 0, 0)
+    for t_i in range(4):
+        base_t = perf_tracks + t_i * 0x20
+        put(base_t + 0x08, perf_step_model)
+        put(base_t + 0x0C, perf_pat_model)
+        put(base_t + 0x10, perf_mode_model)
+        put(base_t + 0x18, perf_playing_model)
+        put(base_t + 0x1C, perf_mode_model)
+    put(perf_view + 0x04, perf_led_holder)
+    put(perf_view + 0x28, 0x20)                 # track entry stride
+    put(perf_view + 0x2C, 4)                    # num_tracks
+    put(perf_view + 0x30, perf_tracks)
+    put(perf_view + 0x44, pa_track_idx_model)
+    put(perf_view + 0x48, play_area)
+    u.mem_write(perf_view + 0x54, b'\x00')
+    put(perf_view + 0x58, perf_view_step_en)
 
     put(root_led_holder, root_leds)
     put(root_view + 4, root_led_holder)
@@ -412,11 +472,224 @@ def run_suite() -> None:
     execute(offs['sb_midi_rx'], 0x6FFF0, sb_ptr + 8, 2, ram + 0x4400)      # color=128 rejected inside handler
     assert u.mem_read(sb_ptr + 0x28, 1) == b'\x00'                         # color_mode stayed Native
 
+    print('OK: Note Mode coloring (Native, Degree, Interval, ROLI Rainbow) + press/release verified')
+
+    # ------------------------------------------------------------------
+    # 5. Sequencer Play Area Coloring (PerformancePadView 0x100c + redraw callers)
+    # ------------------------------------------------------------------
+    def paint_play_area(track_idx: int) -> tuple[list[int], list[int], bytes]:
+        u.mem_write(pa_vals + 4, bytes([track_idx]))
+        execute(0x4B50, 0x6FFF0, play_area, scale_model)
+        u.mem_write(perf_leds, b'\x00' * (224 * 3))
+        # Drive the full-grid PerformancePadView redraw loop at 0x0386..0x03da with r4=0, r6=perf_view
+        u.reg_write(UC_ARM_REG_R4, 0)
+        from unicorn.arm_const import UC_ARM_REG_R6
+        u.reg_write(UC_ARM_REG_R6, perf_view)
+        u.reg_write(UC_ARM_REG_SP, stack)
+        u.reg_write(UC_ARM_REG_LR, BASE + 0x6FFF1)
+        u.emu_start(BASE + 0x0386 + 1, BASE + 0x03DA, count=500000)
+        grid = list(u.mem_read(play_area + 0x24, 0xE0))
+        dup = list(u.mem_read(play_area + 0x19B, 0xE0))
+        leds_out = u.mem_read(perf_leds, 224 * 3)
+        return grid, dup, leds_out
+
+    # 5a. Scale track (track 1) with Native color_mode = 0 -> stock 0x23 (non-root) / 0x24 (root) mode 0
+    assert not send(protocol.encode_palette(protocol.COLOR_NATIVE))
+    assert not send(protocol.encode(0, (0, 2, 4, 5, 7, 9, 11)))
+    u.mem_write(pa_vals + 0x90, b'\x02')
+    u.mem_write(perf_playing_bits, pack('<5I', 0, 0, 0, 0, 0))
+    grid, dup, pa_leds = paint_play_area(1)
+    assert any(grid[i] != 0 and dup[i] != 0xFF for i in range(8, 224))
+    for pad in range(8, 224):
+        note = grid[pad]
+        triple = pa_leds[3 * pad:3 * pad + 3]
+        if note == 0:
+            assert triple == bytes([0x2F, 0, 0])
+        elif note < 0x0C or note > 0x8B:
+            assert triple == bytes([0x2D, 0, 0])
+        elif dup[pad] != 0xFF:
+            assert triple == bytes([0x24, 0, 0])
+        else:
+            assert triple == bytes([0x23, 0, 0])
+
+    # 5b. Scale track (track 1) with By Scale Degree (mode 1): C Major, C Lydian, C Whole Tone, C Messiaen 7
+    assert not send(protocol.encode_palette(protocol.COLOR_BY_DEGREE, pal_deg))
+    for s_steps in (
+        (0, 2, 4, 5, 7, 9, 11),
+        (0, 2, 4, 6, 7, 9, 11),
+        (0, 2, 4, 6, 8, 10),
+        (0, 1, 2, 3, 5, 6, 7, 8, 9, 11),
+    ):
+        assert not send(protocol.encode(0, s_steps))
+        grid, dup, pa_leds = paint_play_area(1)
+        for pad in range(8, 224):
+            note = grid[pad]
+            triple = pa_leds[3 * pad:3 * pad + 3]
+            if note == 0:
+                assert triple == bytes([0x2F, 0, 0])
+            elif note < 0x0C or note > 0x8B:
+                assert triple == bytes([0x2D, 0, 0])
+            else:
+                deg = s_steps.index(note % 12)
+                assert triple == bytes([pal_deg[deg], 0, 4]), f'PlayArea pad={pad} note={note} deg={deg} got {list(triple)}'
+                if dup[pad] != 0xFF:
+                    d = dup[pad]
+                    assert pa_leds[3 * d:3 * d + 3] == bytes([pal_deg[deg], 0, 4])
+
+    # 5c. Playing / pressed feedback & out-of-range must NEVER be overwritten in color_mode = 1
+    assert not send(protocol.encode(2, (0, 2, 3, 5, 7, 9, 10)))  # D Dorian
+    # Enable playing_bitmap check by clearing track_mode_prop to 0 and setting bit for pad 16's note
+    grid, dup, _ = paint_play_area(1)
+    test_pad = next(i for i in range(40, 80) if grid[i] != 0 and dup[i] == 0xFF and 0x0C <= grid[i] + 2 <= 0x8B)
+    playing_note = grid[test_pad]
+    u.mem_write(pa_vals + 0x90, b'\x00')
+    bmp = [0] * 5
+    bmp[playing_note >> 5] = 1 << (playing_note & 31)
+    u.mem_write(perf_playing_bits, pack('<5I', *bmp))
+    assert execute(0x100C, 0x6FFF0, perf_view, test_pad) == 0x2A
+    u.mem_write(perf_playing_bits, pack('<5I', 0, 0, 0, 0, 0))
+    u.mem_write(pa_vals + 0x90, b'\x02')
+    # Single-pad caller 0x032d0..0x0331c writes packed color into perf_leds[pad] (+ dup if present)
+    u.mem_write(perf_leds, b'\x00' * (224 * 3))
+    from unicorn.arm_const import UC_ARM_REG_R5, UC_ARM_REG_R7
+    u.reg_write(UC_ARM_REG_R5, perf_view)
+    u.reg_write(UC_ARM_REG_R7, test_pad)
+    u.reg_write(UC_ARM_REG_SP, stack)
+    u.reg_write(UC_ARM_REG_LR, BASE + 0x6FFF1)
+    u.emu_start(BASE + 0x32D0 + 1, BASE + 0x331C, count=100000)
+    expected_deg = (0, 2, 3, 5, 7, 9, 10).index(playing_note % 12)
+    assert u.mem_read(perf_leds + 3 * test_pad, 3) == bytes([pal_deg[expected_deg], 0, 4])
+
+    # 5d. By Semitone Interval (mode 2) on D Dorian Scale track
+    assert not send(protocol.encode_palette(protocol.COLOR_BY_INTERVAL, pal_int))
+    assert not send(protocol.encode(2, (0, 2, 3, 5, 7, 9, 10)))
+    grid, dup, pa_leds = paint_play_area(1)
+    for pad in range(8, 224):
+        note = grid[pad]
+        if note != 0 and 0x0C <= note + 2 <= 0x8B:
+            assert pa_leds[3 * pad:3 * pad + 3] == bytes([pal_int[note % 12], 0, 4])
+
+    # 5e. Absolute Pitch Class / ROLI Rainbow (mode 3) on D Major Scale track (root=2)
+    assert not send(protocol.encode_palette(protocol.COLOR_BY_PITCH_CLASS, pal_roli))
+    assert not send(protocol.encode(2, (0, 2, 4, 5, 7, 9, 11)))
+    grid, dup, pa_leds = paint_play_area(1)
+    for pad in range(8, 224):
+        note = grid[pad]
+        if note != 0 and 0x0C <= note + 2 <= 0x8B:
+            assert pa_leds[3 * pad:3 * pad + 3] == bytes([pal_roli[(note + 2) % 12], 0, 4])
+
+    # 5f. Chromatic Sequencer track (track 2) in color_mode = 1 (D Major): in-scale colored, out-of-scale stock
+    d_maj = (0, 2, 4, 5, 7, 9, 11)
+    assert not send(protocol.encode_palette(protocol.COLOR_BY_DEGREE, pal_deg))
+    assert not send(protocol.encode(2, d_maj))
+    grid, dup, pa_leds = paint_play_area(2)
+    saw_in = saw_out = False
+    for pad in range(8, 224):
+        note = grid[pad]
+        if note == 0 or not (0x0C <= note + 2 <= 0x8B):
+            continue
+        rel = note % 12
+        triple = pa_leds[3 * pad:3 * pad + 3]
+        if rel in d_maj:
+            assert triple == bytes([pal_deg[d_maj.index(rel)], 0, 4])
+            saw_in = True
+        else:
+            assert triple == bytes([0x25, 0, 0])
+            saw_out = True
+    assert saw_in and saw_out
+
+    # 5g. Drum track (track 0) in color_mode = 1 MUST remain 100% stock (mode 0)
+    grid, _, drum_leds = paint_play_area(0)
+    assert any(grid[i] != 0 for i in range(0x2C * 4))
+    for pad in range(0x2C * 4):
+        if grid[pad] != 0 and 0x0C <= grid[pad] <= 0x8B:
+            assert drum_leds[3 * pad:3 * pad + 3] == bytes([0x21, 0, 0])
+
+    print('OK: Sequencer Play Area coloring (Scale, Chromatic, Drum preservation, dup_map, feedback) verified')
+
+    # ------------------------------------------------------------------
+    # 6. Simulated LPP3_NativeLab Remote Script -> V2 Firmware integration
+    # ------------------------------------------------------------------
+    import types
+    stub_pkg = types.ModuleType('Launchpad_Pro_MK3')
+    stub_mod = types.ModuleType('Launchpad_Pro_MK3.launchpad_pro_mk3')
+
+    class _StubSong:
+        scale_mode = True
+        root_note = 0
+        scale_intervals = (0, 2, 4, 5, 7, 9, 11)
+
+    class _StubBase:
+        def __init__(self, c_instance=None):
+            self.song = _StubSong()
+            self.tx = []
+
+        def on_identified(self, midi_bytes):
+            pass
+
+        def port_settings_changed(self):
+            pass
+
+        def update_display(self):
+            pass
+
+        def _send_midi(self, midi_bytes):
+            self.tx.append(bytes(midi_bytes))
+            return True
+
+    stub_mod.Launchpad_Pro_MK3 = _StubBase
+    sys.modules['Launchpad_Pro_MK3'] = stub_pkg
+    sys.modules['Launchpad_Pro_MK3.launchpad_pro_mk3'] = stub_mod
+    pkg_dir = Path(__file__).resolve().parent / 'LPP3_NativeLab'
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'LPP3_NativeLab',
+        pkg_dir / '__init__.py',
+        submodule_search_locations=[str(pkg_dir)],
+    )
+    rs_mod = importlib.util.module_from_spec(spec)
+    sys.modules['LPP3_NativeLab'] = rs_mod
+    spec.loader.exec_module(rs_mod)
+
+    assert not send(protocol.encode_palette(protocol.COLOR_NATIVE))
+    surface = rs_mod.create_instance(None)
+    assert surface.COLOR_MODE == protocol.COLOR_BY_DEGREE
+    surface.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
+    surface.update_display()  # tick 1 -> sends LPS\x03 default, sets pending scale
+    assert len(surface.tx) == 1 and surface.tx[0] == protocol.encode_palette(protocol.COLOR_BY_DEGREE)
+    surface.update_display()  # tick 2 -> stable scale TX (LPS\x01 C Major)
+    assert len(surface.tx) == 2 and surface.tx[1] == protocol.encode_v1(0, (0, 2, 4, 5, 7, 9, 11))
+    surface.update_display()  # tick 3 -> no duplicate TX
+    assert len(surface.tx) == 2
+
+    # Feed all 35 Live 13 scales through simulated Remote Script into Unicorn V2 firmware
+    for s_name, s_steps in sm.LIVE13_SCALES:
+        surface.song.root_note = 5 if len(s_steps) != 7 else 2
+        surface.song.scale_intervals = s_steps
+        surface.update_display()
+        surface.update_display()
+    # Reconnect resets state and re-sends both LPS\x03 and current scale
+    before_reconnect = len(surface.tx)
+    surface.port_settings_changed()
+    surface.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
+    surface.update_display()
+    surface.update_display()
+    assert surface.tx[before_reconnect] == protocol.encode_palette(protocol.COLOR_BY_DEGREE)
+
+    # Replay all emitted frames in Unicorn V2 firmware -> confirms color_mode=1 and final scale match
+    for pkt in surface.tx:
+        assert not send(pkt), f'Unexpected passthrough for Remote Script packet {pkt.hex()}'
+    assert u.mem_read(sb_ptr + 0x28, 1) == bytes([protocol.COLOR_BY_DEGREE])
+    final_steps = surface.song.scale_intervals
+    final_root = surface.song.root_note
+    assert {i for i in range(12) if execute(0x5088, 0x6FFF0, ctrl + 0xC, 36 + i)} == set(final_steps)
+    assert u.mem_read(mirror, 1)[0] == final_root
+
     # ROM immutability check
     assert u.mem_read(BASE, len(v2_bin)) == v2_bin
     assert not assert_hits
     assert len(stock_bin) == len(v2_bin)
-    print('OK: Note Mode coloring (Native, Degree, Interval, ROLI Rainbow) + press/release verified')
+    print('OK: Simulated LPP3_NativeLab default COLOR_BY_DEGREE + 35-scale V2 playback verified')
 
 
 if __name__ == '__main__':

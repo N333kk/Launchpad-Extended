@@ -1,23 +1,28 @@
 """Lab candidate only. Uses the official surface, not a Custom or Session layer."""
 import logging
 from Launchpad_Pro_MK3.launchpad_pro_mk3 import Launchpad_Pro_MK3
-from .protocol import encode
+from .protocol import COLOR_BY_DEGREE, encode, encode_palette
+
 
 def create_instance(c_instance):
     return Native(c_instance=c_instance)
 
-class Native(Launchpad_Pro_MK3):
-    _sb_active=False
-    _sb_pending=_sb_sent=None
 
-    def on_identified(self,midi_bytes):
+class Native(Launchpad_Pro_MK3):
+    COLOR_MODE = COLOR_BY_DEGREE
+    COLOR_PALETTE = None
+
+    _sb_active = False
+    _sb_pending = _sb_sent = _sb_palette_sent = None
+
+    def on_identified(self, midi_bytes):
         super().on_identified(midi_bytes)
-        self._sb_pending=self._sb_sent=None
-        self._sb_active=True
+        self._sb_pending = self._sb_sent = self._sb_palette_sent = None
+        self._sb_active = True
         logging.getLogger(__name__).info('NativeLab identified')
 
     def port_settings_changed(self):
-        self._sb_active=False
+        self._sb_active = False
         super().port_settings_changed()
 
     def update_display(self):
@@ -25,19 +30,28 @@ class Native(Launchpad_Pro_MK3):
         if not self._sb_active:
             return
         try:
-            song=self.song
-            if not getattr(song,'scale_mode',True):
-                self._sb_pending=self._sb_sent=None
+            palette_packet = tuple(encode_palette(self.COLOR_MODE, self.COLOR_PALETTE))
+            if palette_packet != self._sb_palette_sent:
+                if self._send_midi(palette_packet) is not False:
+                    self._sb_palette_sent = palette_packet
+                    logging.getLogger(__name__).info('NativeLab TX color_mode=%s', self.COLOR_MODE)
+            song = self.song
+            if not getattr(song, 'scale_mode', True):
+                self._sb_pending = self._sb_sent = None
                 return
-            packet=tuple(encode(int(song.root_note),song.scale_intervals))
-            if packet==self._sb_pending and packet!=self._sb_sent:
+            packet = tuple(encode(int(song.root_note), song.scale_intervals))
+            if packet == self._sb_pending and packet != self._sb_sent:
                 if self._send_midi(packet) is not False:
-                    self._sb_sent=packet
-                    logging.getLogger(__name__).info('NativeLab TX root=%s scale=%s',packet[6],packet[7])
-            self._sb_pending=packet
+                    self._sb_sent = packet
+                    if packet[5] == 1:
+                        logging.getLogger(__name__).info('NativeLab TX root=%s scale=%s', packet[6], packet[7])
+                    else:
+                        mask = packet[7] | (packet[8] << 7)
+                        logging.getLogger(__name__).info('NativeLab TX root=%s mask=0x%03x', packet[6], mask)
+            self._sb_pending = packet
         except ValueError:
-            self._sb_pending=self._sb_sent=None
+            self._sb_pending = self._sb_sent = None
         except Exception:
-            self._sb_active=False
+            self._sb_active = False
             logging.getLogger(__name__).exception('Native sync paused')
 

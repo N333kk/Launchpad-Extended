@@ -2,7 +2,7 @@
 
 This document specifies the experimental V2 extensions implemented on the `exp/full-live-scales` branch (`ScaleBridge/v2_engine.s`, `build_v2_exp.py`, and `LPP3_NativeLab/protocol.py`).
 
-> **Verification status:** Verified offline in Unicorn ARM Thumb emulation across 192 RC1 pairs, all 420 Ableton Live 13 scale×root pairs (`35 × 12`), and all 4 Note Mode color modes. **Not yet tested or flashed on physical hardware.**
+> **Verification status:** Verified offline in Unicorn ARM Thumb emulation across 192 RC1 pairs, all 420 Ableton Live 13 scale×root pairs (`35 × 12`), and all 4 color modes across both Note Mode and Sequencer Play Area, plus simulated `LPP3_NativeLab` Remote Script playback. **Not yet tested or flashed on physical hardware.**
 
 ## 1. SysEx Protocol (`Port 3`, Manufacturer `0x7D`, Signature `'L' 'P' 'S'`)
 
@@ -25,22 +25,22 @@ F0 7D 4C 50 53 02 <root: 0..11> <mask_lo7: 0..127> <mask_hi5: 0..31> F7
 - Computes the 24-bit `Scaler` word (`0 = in-scale`, `1 = -1st`, `2 = +1st`, `3 = +2st`) inside the firmware; frames whose maximum cyclic gap exceeds `4` semitones are rejected (`0`, no state change).
 - Stores the custom scale (`custom_active = 1`, `custom_len`, `custom_mask13`, `custom_scaler_word`, `custom_intervals[12]`) in the 64-byte RAM sideband while keeping `model.property[1]` and `mirror[1]` strictly within `0..15`.
 
-### `LPS\x03` — Note Mode Color Palette (20 bytes)
+### `LPS\x03` — LED Color Palette (20 bytes)
 
 ```text
 F0 7D 4C 50 53 03 <color_mode: 0..3> <c0..c11: 0..127> F7
 ```
 
-Selects how `NoteModePadView` colors lit pads (both Scale and Chromatic layouts, including press/release restoration):
+Selects how `NoteModePadView` (Scale and Chromatic layouts, including press/release restoration) and `PerformancePadView` (Sequencer Play Area idle pads on Scale and Chromatic tracks) color lit scale pads:
 
 | `color_mode` | Name | Mapping | Notes |
 | ---: | --- | --- | --- |
-| `0` | `COLOR_NATIVE` | Stock Novation (`root=94`, `scale=36`) | Ignores `c0..c11`; renders via native mode `6` |
-| `1` | `COLOR_BY_DEGREE` | `c[degree]` (`0..scale_len-1`) | Works for 5–10 note scales; out-of-scale pads stay off in Chromatic |
+| `0` | `COLOR_NATIVE` | Stock Novation (`root=94`, `scale=36` in Note; track colors in Sequencer) | Ignores `c0..c11`; firmware boot default |
+| `1` | `COLOR_BY_DEGREE` | `c[degree]` (`0..scale_len-1`) | Works for 5–10 note scales; default sent by `LPP3_NativeLab` on connect |
 | `2` | `COLOR_BY_INTERVAL` | `c[(note - root) % 12]` (`0..11`) | Relative chromatic interval color from root |
 | `3` | `COLOR_BY_PITCH_CLASS` | `c[note % 12]` (`0=C .. 11=B`) | Fixed absolute pitch colors (ROLI Rainbow style) across root changes |
 
-In modes `1..3`, colors are written using Novation's native 0..127 palette mode (`mode=4`).
+In modes `1..3`, lit scale pads are written using Novation's native 0..127 palette mode (`mode=4`). In the Sequencer Play Area, Drum tracks (`track_type=0`), active steps, currently playing/pressed pads, out-of-range notes, empty pads, and out-of-scale Chromatic pads preserve stock Sequencer feedback (`mode=0`).
 
 Default presets in `LPP3_NativeLab/protocol.py`:
 
@@ -57,13 +57,13 @@ Default presets in `LPP3_NativeLab/protocol.py`:
   - All `15` inlined 13-bit mask switches (`movw #0x15ad`) -> `Note` Scale/Chromatic, `Note` highlight/overlap, `Chord`, `Sequencer Play Area`, `ScaleRootSelectView`.
   - `NoteModePadView` interval table (`0x2b2b4`), LED builders (`0x2ae62`, `0x2b42c`), and release restore (`0x2a6cc`).
   - `ChordModeModelController` voicing table (`0x2bf66`, removing the `len 5..8` assert trap at `0x2bf84`) and interval table (`0x2bfae`).
-  - `Sequencer Play Area` (`0x4a08`): delegates `<= 7`-note scales to stock layout, maps `8`-note scales as 8 columns/row (no duplicate column), and packs `9–10`-note scales sequentially within the existing `224`-byte grid buffer.
+  - `Sequencer Play Area` (`0x4a08`): delegates `<= 7`-note scales to stock layout, maps `8`-note scales as 8 columns/row (no duplicate column), and packs `9–10`-note scales sequentially within the existing `224`-byte grid buffer. `PerformancePadView::getColor` (`0x1310`, `0x133c`) and all `9` LED-write callers apply `LPS\x03` palette colors to idle Scale/Chromatic Play Area pads while preserving Drum tracks, active steps, playing highlights, and out-of-range feedback.
 
 ## 3. Offline Emulation Results (`test_v2_exp.py`)
 
 Executed via `uv run --python 3.12 --with keystone-engine --with unicorn python -B test_v2_exp.py`:
 
-- **Build**: `1,436` bytes of Thumb-2 extension code in free flash (`0x6c000`), `1,681` changed decoded bytes, bitwise CRC-32 and `14,338` SysEx frames validated.
+- **Build**: `1,660` bytes of Thumb-2 extension code in free flash (`0x6c000`), `2,031` changed decoded bytes, bitwise CRC-32 and `14,338` SysEx frames validated.
 - **RC1 parity**: `192` root×scale pairs + repeat suppression + early-frame & port filtering.
 - **Full Live 13 coverage**: All `35` scales × `12` roots (`420` pairs) passed with zero `0x40ea` firmware assertions across `Scaler`, `NoteModePadView` (Scale & Chromatic), `ChordModeModelController`, `Sequencer Play Area`, `ScaleRootSelectView`, and `ScaleTypeSelectView` safety.
-- **Note Mode coloring**: All 4 `color_mode` values (`0..3`), press/release restoration, and invalid `LPS\x03` frame rejections verified.
+- **Note Mode & Sequencer Play Area coloring**: All 4 `color_mode` values (`0..3`), press/release restoration, `dup_map` dual-pad writes, Drum track preservation, Chromatic Play Area in/out-of-scale separation, playing/out-of-range preservation, invalid `LPS\x03` rejections, and simulated `LPP3_NativeLab` default `COLOR_BY_DEGREE` playback verified.

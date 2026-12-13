@@ -83,6 +83,7 @@ def assemble_v2(start_offset: int) -> tuple[bytes, dict[str, int]]:
         'sb_note_interval_ptr', 'sb_chord_voicing', 'sb_chord_interval_ptr',
         'sb_manual_scale_check', 'sb_playarea_hook',
         'sb_note_color_packed', 'sb_write_led_packed', 'sb_note_release_color',
+        'sb_pa_idle_color', 'sb_pa_apply_led',
     ]
     probe_src = '\n'.join(cleaned_lines + ['.align 2'] + [f'.word {name}' for name in export_names])
     full_bytes = asm_at(probe_src, start_offset)
@@ -228,6 +229,37 @@ def build(out_path: Path | None = None) -> tuple[Path, bytes, dict[str, int]]:
         f"{branch_to(0x2A6CC, offs['sb_note_release_color'])}\nb 0x{BASE + 0x2A6DC:08x}\nnop\nnop",
         10,
     )
+
+    # 9. Sequencer Play Area Per-Note / Per-Degree / ROLI coloring (PerformancePadView)
+    # Idle non-root pad: 0x01310..0x0131e (14B) -> sb_pa_idle_color(0, r5, r8)
+    patch(0x01310, 'movs r0, #0\nmov r1, r5\nmov r2, r8', 6)
+    patch(0x01316, branch_to(0x01316, offs['sb_pa_idle_color']), 4)
+    patch(0x0131A, f'b 0x{BASE + 0x0131E:08x}\nnop', 4)
+
+    # Idle root/dup pad: 0x0133c..0x01348 (12B) -> sb_pa_idle_color(1, r5, r8) -> 0x0131e
+    patch(0x0133C, 'movs r0, #1\nmov r1, r5\nmov r2, r8', 6)
+    patch(0x01342, branch_to(0x01342, offs['sb_pa_idle_color']), 4)
+    patch(0x01346, f'b 0x{BASE + 0x0131E:08x}', 2)
+
+    # All 9 callers of PerformancePadView::getColor (0x100c)
+    pa_callers = [
+        (0x0038E, 0x003D0, 'uxtb r1, r4', 'mov r2, r6'),
+        (0x02B74, 0x02BBE, 'mov r1, r8', 'mov r2, r4'),
+        (0x02C84, 0x02CCE, 'mov r1, sb', 'mov r2, r4'),
+        (0x03202, 0x0324C, 'mov r1, sl', 'mov r2, r5'),
+        (0x032D8, 0x0331C, 'mov r1, r7', 'mov r2, r5'),
+        (0x034C4, 0x03508, 'mov r1, r7', 'mov r2, r5'),
+        (0x03BA0, 0x03BEA, 'mov r1, sb', 'mov r2, r4'),
+        (0x03C10, 0x03C52, 'uxtb r1, r5', 'mov r2, r4'),
+        (0x03C70, 0x03CB2, 'uxtb r1, r5', 'mov r2, r4'),
+    ]
+    for p_start, p_end, set_r1, set_r2 in pa_callers:
+        assert p_start + 12 <= p_end
+        patch(p_start, f'{set_r1}\n{set_r2}', 4)
+        patch(p_start + 4, branch_to(p_start + 4, offs['sb_pa_apply_led']), 4)
+        patch(p_start + 8, f'b.w 0x{BASE + p_end:08x}', 4)
+
+    assert START + len(code) <= FLASH_FREE_END
 
     folder = ROOT / 'Lab483'
     folder.mkdir(exist_ok=True)
