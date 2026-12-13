@@ -33,12 +33,9 @@ and repeats. It does not emulate a full boot, USB, scheduling or recovery.
 
 ## Hardware
 
-The build and tests do not send MIDI. Read the upstream CoreFW manual
-flashing documentation before using any separate sender. Close Live and other
-MIDI clients first. Never send to a performance port or a different model.
-Use a reliable USB connection and do not disconnect during a transfer.
-This release has no unattended firmware installer.
+Use the guided wizard in [README.md](README.md) for a supervised install. Only install.py sends MIDI after explicit confirmation. The manual build and emulator tests above never send MIDI. If a transfer fails, keep USB power stable, record the error and do not retry during an active transfer.
 
 For factory recovery consult [Novation Components firmware reinstall](https://support.novationmusic.com/hc/en-gb/articles/360002211360-Updating-firmware-using-Novation-Components).
 The tester observed the Reinstall firmware option in bootloader mode but did
 not perform a recovery. A local file backup cannot guarantee hardware recovery.
+

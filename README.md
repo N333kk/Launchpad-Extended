@@ -41,15 +41,54 @@ Drum tracks, arbitrary saved chords and all firmware revisions are not covered.
 ## Before installing
 
 Both components are required. The stock firmware ignores the experimental
-message. The Windows installer copies the **Remote Script only**. It never
-opens a MIDI port or flashes firmware. There is no bundled factory or modified
+message. The guided installer can flash firmware after explicit confirmation. There is no bundled factory or modified
 firmware image. If the device already runs the RC1 extension, skip the build.
 
 Firmware modification can leave a unit unbootable. Back up projects and
 custom modes first. Review [the build and recovery notes](FIRMWARE.md)
 before deciding whether to proceed. Physical recovery was not tested.
 
-## Install the Remote Script
+## Guided Windows installation
+
+**Experimental firmware can leave the controller unable to start.** Read
+[FIRMWARE.md](FIRMWARE.md), back up your projects and Custom Modes, and check
+that you can reach the manufacturer's recovery screen before proceeding.
+
+1. Download **ScaleBridge-Windows-v1.0.0-rc.1.zip** from [Releases](https://github.com/N333kk/ScaleBridge-Native/releases)
+   and extract the entire folder. Install [uv](https://docs.astral.sh/uv/)
+   if it is not already on your PATH. Internet is required for Python,
+   pinned dependencies and two hash-checked CoreFW tools.
+2. Save your Live Set. Close Live, Components and MIDI utilities. Connect
+   only one Pro MK3. Keep the computer powered and disable sleep for this session.
+3. Double-click **Install-Windows.cmd**. Paste the path to your own original
+   Novation Pro MK3 build 483 .syx file. Do NOT supply a modified image.
+   The wizard verifies the input, builds locally and runs the emulator tests.
+   It does not upload your image or include it in the download.
+4. Confirm the detected Live User Library or type its full path. The wizard
+   installs the script or verifies an identical copy. A different copy stops
+   installation. Cancellation after this step leaves the script installed.
+5. **Only when prompted**, unplug the Launchpad USB cable. Hold **Setup**,
+   reconnect USB, then release Setup when bootloader mode appears. Once
+   Windows detects it, press Enter. Check the displayed target carefully.
+   The name check is not hardware authentication.
+6. Type **FLASH 483** only if you accept the risk. Do not disconnect,
+   close the console or interrupt power during transfer. If it stops or the
+   normal ports do not return, do not blindly repeat the transfer. Read the
+   recovery section. The wizard never retries a write automatically.
+7. Open Live, select **LPP3 NativeLab** with Port 3 for both directions
+   as described below, and perform the Note test. Live preferences are not edited.
+
+**Dry run:** from PowerShell in the extracted directory, run:
+~~~powershell
+uv run --python 3.12 --script install.py --check-only "C:\path to\483.syx"
+~~~
+This checks the image and emulator without installing or opening MIDI.
+The guided wrapper was tested in dry-run and mocked-device tests; the
+physical RC1 transfer used the same CoreFW sender separately, not this wrapper.
+If RC1 already works on your device, do not flash again.
+
+## Remote Script only (already running ScaleBridge)
+
 
 1. Save your Set and close Live. Extract the Windows release ZIP.
 2. Run the following in PowerShell from the extracted directory, or copy
@@ -97,3 +136,4 @@ The build uses external [CoreFW tools](https://github.com/anthonyhfm/launchpad-c
 for format conversion, not the CoreFW firmware. The original Live script
 is imported at runtime, not redistributed. Third-party components retain
 their own terms. No open-source license has been selected for this snapshot.
+
