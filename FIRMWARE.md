@@ -33,9 +33,32 @@ and repeats. It does not emulate a full boot, USB, scheduling or recovery.
 
 ## Hardware
 
-Use the guided wizard in [README.md](README.md) for a supervised install. Only install.py sends MIDI after explicit confirmation. The manual build and emulator tests above never send MIDI. If a transfer fails, keep USB power stable, record the error and do not retry during an active transfer.
+Use the guided wizard in [README.md](README.md) for a supervised install. Both gui.py and the optional install.py wizard require explicit confirmation before sending firmware. The manual build and emulator tests above never send MIDI. If a transfer fails, keep USB power stable, record the error and do not retry during an active transfer.
 
 For factory recovery consult [Novation Components firmware reinstall](https://support.novationmusic.com/hc/en-gb/articles/360002211360-Updating-firmware-using-Novation-Components).
 The tester observed the Reinstall firmware option in bootloader mode but did
 not perform a recovery. A local file backup cannot guarantee hardware recovery.
 
+
+
+## Windows GUI build (maintainers only)
+
+End users need only the EXE. For a build from source, first follow the
+RC1 image reproduction steps above. On Windows x64, from the repository root:
+
+~~~powershell
+uv run --python 3.12 --with pyinstaller==6.22.3 --with mido==1.3.3 --with python-rtmidi==1.5.8 python build_gui.py refs/protocol/483.syx Lab483/ScaleBridge-ProMK3-483-LAB.syx
+uv run --python 3.12 --with mido==1.3.3 --with python-rtmidi==1.5.8 python -B -m unittest test_gui test_wizard
+~~~
+
+The build checks both hashes before deriving a sparse set of byte changes.
+PyInstaller bundles those differences, the Remote Script, runtime and MIDI
+dependencies. Neither complete image is packaged. The EXE verifies the input
+and the generated output against the hashes above. No online tools are fetched
+by the GUI. A local smoke test opens no MIDI ports and uses a temporary library.
+Specify a new, non-existing report path:
+
+~~~powershell
+Start-Process -Wait -FilePath .\dist\ScaleBridge-Native-Windows-x64.exe -ArgumentList '--check-only refs/protocol/483.syx check-report.txt'
+Get-Content .\check-report.txt
+~~~

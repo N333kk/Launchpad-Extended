@@ -1,139 +1,121 @@
 # ScaleBridge Native
 
-**Change the key in Ableton Live and play it on the native Launchpad Pro [MK3] grid.**
+**Change the key in Ableton Live. Keep playing on your Launchpad Pro MK3.**
 
-ScaleBridge pairs a small extension to Novation firmware 1.2.2 (build 483)
-with a Python MIDI Remote Script that subclasses the Launchpad Pro MK3
-control surface shipped with Live. It does not replace Session with a custom
-grid, transpose notes after they reach Live, or require Max for Live.
+ScaleBridge connects Live's global root and scale to the Launchpad's own
+Note, Chord and Sequencer modes. It pairs an extension to Novation firmware
+1.2.2 (build 483) with a MIDI Remote Script that inherits Live's bundled
+Launchpad Pro MK3 surface. No Max for Live, Custom Mode or MIDI effect required.
 
-**v1.0.0-rc.1 | Experimental | Windows 11 | Live 13 Beta 13.0b26**
+**[Download the Windows x64 installer](https://github.com/N333kk/ScaleBridge-Native/releases/download/v1.0.0-rc.2/ScaleBridge-Native-Windows-x64.exe)** · [Release notes](https://github.com/N333kk/ScaleBridge-Native/releases/tag/v1.0.0-rc.2) · [Firmware & recovery](FIRMWARE.md)
 
-Independent project, not affiliated with or supported by Novation or Ableton.
-Only the Pro MK3 was tested. Do not use this with the original Pro, X or Mini.
-This is source for the extension, not source for Novation firmware.
+> **RC2 is an installer update.** If RC1 already works, keep playing. The
+> firmware and Remote Script are unchanged. Choose **Script only** to set
+> up another PC with an already extended controller.
 
 ## Hear the difference
 
-Program degrees 1, 3, 5 and 6 on a Scale sequencer track. Keep the pattern
-running and change the global scale in Live:
+Play a melody, hold its fingering constant, then change the key in Live.
+Changing the **root** moves the music to a different pitch. Changing the
+**scale** changes the distances between notes. The Launchpad generates the
+new pitches itself, before the MIDI reaches your instrument in Live.
 
-| Live | Notes captured from the same pattern |
+| Where you play | What follows Live |
 | --- | --- |
-| C major | C E G A |
-| C natural minor | C Eb G Ab |
-| D natural minor | D F A Bb |
-| D Dorian | D F A B |
-| G major | G B D E |
-| C major again | C E G A |
+| **Note / Scale** | Pads follow scale degrees. Switch C major to C minor and the third, sixth and seventh drop a semitone. The root pads can stay in the same places. |
+| **Note / Chromatic** | All twelve pitches remain available. Highlighting shows which ones belong to the scale. Changing only the root can transpose the grid without moving the lights. |
+| **Chord** | The orange triad column follows the harmony. The same tonic pad can give you C major, C minor or D major without leaving Chord. |
+| **Sequencer / Scale tracks** | Change the harmony of a running pattern without re-entering the steps. The rhythm stays in place while upcoming notes follow the new scale. |
+| **Session** | Keep the original Live workflow for clips, scenes and track controls. No extra Session gesture is required. |
 
-On the test unit all 72 notes across 18 passes matched. D Dorian changed
-only the sixth. This describes playback, not how patterns are stored.
-Drum tracks, arbitrary saved chords and all firmware revisions are not covered.
+**Try it:** program the first, third, fifth and sixth degrees on a Scale
+track. Start in D natural minor: **D – F – A – B♭**. Switch Live to D Dorian
+and listen for **D – F – A – B**. Only the sixth moves. Switch back to
+recover the original phrase. This example concerns Scale tracks, not Drum
+tracks, saved chord slots or recorded MIDI clips in Live.
 
-- **Note / Scale:** the pitches follow Live. Root positions can stay fixed.
-- **Note / Chromatic:** scale highlighting changes while the fingering stays familiar.
-- **Chord:** the same orange triad pad played C, Cm, D and Gm.
-- **Session:** uses the bundled Live surface. Clip launching and switching
-  back to Note and Chord were checked by the tester.
-- **Reconnect:** the script resends after identification, including on Set changes.
+## Which scales work?
 
-## Before installing
+Live is the master. NativeLab compares the **intervals**, not the displayed
+name, with the [16 patterns in build 483](LPP3_NativeLab/protocol.py).
+An exact match works in any of the 12 keys. On identification, the script
+reads the current Set, so it also catches up after reconnection.
 
-Both components are required. The stock firmware ignores the experimental
-message. The guided installer can flash firmware after explicit confirmation. There is no bundled factory or modified
-firmware image. If the device already runs the RC1 extension, skip the build.
+If the interval pattern is unsupported or Live's global Scale mode is off,
+the script sends nothing. The Launchpad keeps the last valid root and scale.
+It never silently substitutes a nearby scale. The Chromatic / Scale switch
+is a separate choice on the device; it may start in Chromatic.
 
-Firmware modification can leave a unit unbootable. Back up projects and
-custom modes first. Review [the build and recovery notes](FIRMWARE.md)
-before deciding whether to proceed. Physical recovery was not tested.
+**Roadmap:** support the full Ableton Live scale library, including scales
+with no native equivalent. This needs a way to represent additional intervals
+on the device, not just more names in a lookup table. It is not in RC2.
+Bidirectional control and per-clip switching are also outside this release.
 
-## Guided Windows installation
+## Windows setup
 
-**Experimental firmware can leave the controller unable to start.** Read
-[FIRMWARE.md](FIRMWARE.md), back up your projects and Custom Modes, and check
-that you can reach the manufacturer's recovery screen before proceeding.
+Tested configuration: **Windows 11 x64, Ableton Live 13 Beta 13.0b26,
+Launchpad Pro MK3**. Not the 2015 Pro, Mini or X. This independent project
+is not affiliated with Novation or Ableton.
 
-1. Download **ScaleBridge-Windows-v1.0.0-rc.1.zip** from [Releases](https://github.com/N333kk/ScaleBridge-Native/releases)
-   and extract the entire folder. Install [uv](https://docs.astral.sh/uv/)
-   if it is not already on your PATH. Internet is required for Python,
-   pinned dependencies and two hash-checked CoreFW tools.
-2. Save your Live Set. Close Live, Components and MIDI utilities. Connect
-   only one Pro MK3. Keep the computer powered and disable sleep for this session.
-3. Double-click **Install-Windows.cmd**. Paste the path to your own original
-   Novation Pro MK3 build 483 .syx file. Do NOT supply a modified image.
-   The wizard verifies the input, builds locally and runs the emulator tests.
-   It does not upload your image or include it in the download.
-4. Confirm the detected Live User Library or type its full path. The wizard
-   installs the script or verifies an identical copy. A different copy stops
-   installation. Cancellation after this step leaves the script installed.
-5. **Only when prompted**, unplug the Launchpad USB cable. Hold **Setup**,
-   reconnect USB, then release Setup when bootloader mode appears. Once
-   Windows detects it, press Enter. Check the displayed target carefully.
-   The name check is not hardware authentication.
-6. Type **FLASH 483** only if you accept the risk. Do not disconnect,
-   close the console or interrupt power during transfer. If it stops or the
-   normal ports do not return, do not blindly repeat the transfer. Read the
-   recovery section. The wizard never retries a write automatically.
-7. Open Live, select **LPP3 NativeLab** with Port 3 for both directions
-   as described below, and perform the Note test. Live preferences are not edited.
+The portable installer runs offline. No separate Python, uv, Git, terminal
+or dependency installation. You supply an **original, unmodified Novation
+Pro MK3 build 483 .syx** file. Neither firmware image is distributed.
+The installer applies the changes in memory and checks both SHA-256 hashes.
+Your original file is not changed or uploaded.
 
-**Dry run:** from PowerShell in the extracted directory, run:
-~~~powershell
-uv run --python 3.12 --script install.py --check-only "C:\path to\483.syx"
-~~~
-This checks the image and emulator without installing or opening MIDI.
-The guided wrapper was tested in dry-run and mocked-device tests; the
-physical RC1 transfer used the same CoreFW sender separately, not this wrapper.
-If RC1 already works on your device, do not flash again.
+**Before you begin:** back up projects and Custom Modes, save your Live Set,
+close Live and Components, and read [recovery notes](FIRMWARE.md). This is
+experimental firmware. Failure or power loss can prevent startup. Recovery
+has not been tested on a failed device. The executable is unsigned; verify
+its SHA-256 against the release before running it.
 
-## Remote Script only (already running ScaleBridge)
+1. **Firmware.** Run the EXE and click **Choose .syx file**. Select your
+   original build 483 file. An incompatible file stops here. If your device
+   already has ScaleBridge, click **Script only** and skip step 3.
+2. **Live library.** Confirm your User Library or click **Browse**. Select
+   the library itself, not its Remote Scripts folder. Click **Install script**.
+   A differing installation is never overwritten. Cancelling later leaves
+   the script installed.
+3. **Device.** Connect only one Pro MK3. When prompted, unplug USB, hold
+   **Setup**, reconnect USB, then release Setup when bootloader mode appears.
+   Wait for Windows, click **Check device** and verify the target in the
+   confirmation dialog. A port name is not proof of hardware identity.
+   Confirm only if ready to write. Do not disconnect or interrupt power.
+   Wait for the normal MIDI ports to return. Do not retry a failed write blindly.
+4. **Live.** Start Live. In **Link, Tempo & MIDI** select **LPP3 NativeLab**
+   once, with **LPProMK3 MIDI (Port 3)** for input and output. Do not assign
+   a second surface to those ports. Use the main MIDI input for playing notes.
+   The installer does not change your Live preferences.
 
+### Verify with your ears
 
-1. Save your Set and close Live. Extract the Windows release ZIP.
-2. Run the following in PowerShell from the extracted directory, or copy
-   LPP3_NativeLab into the Remote Scripts folder of your Live User Library.
-   Keep the folder name unchanged. The installer refuses to overwrite an existing copy.
+Enable Live's global Scale mode, select **Note → Scale** on the controller
+and play the bottom row in C major, then C minor. Listen for E, A and B
+moving down one semitone. The normal ports returning alone does not confirm
+the firmware. Check Live's Log.txt for NativeLab identified and NativeLab TX.
+TX records a host send, not a device acknowledgement.
 
-~~~powershell
-.\Install-RemoteScript.ps1
-~~~
+To remove the script, deselect it, close Live and move LPP3_NativeLab out
+of User Library/Remote Scripts. Choose the stock surface after restarting.
+This does not restore factory firmware.
 
-The default reads Library.cfg for Live 13.0b26. To specify another library:
+## Evidence and source
 
-~~~powershell
-.\Install-RemoteScript.ps1 -UserLibrary "D:\Music\User Library"
-~~~
+On one physical unit, all 72 notes across 18 passes of a four-step melody
+followed the selected degrees. Note, triads, Session, changing Sets and USB
+reconnection were also checked. The 192 root/scale pairs were tested in
+emulation, not exhaustively on hardware. RC2 builds the same verified image
+as RC1. The GUI transfer path has been tested with simulated MIDI, not a
+second physical firmware write.
 
-3. Restart Live. In Link, Tempo & MIDI select LPP3 NativeLab once, using
-   LPProMK3 MIDI (Port 3) for both input and output. Do not assign another
-   Launchpad control surface to those ports. Use the main MIDI input for notes.
-4. Enable Live's global scale. In Note / Scale switch C major to C minor:
-   E, A and B should become Eb, Ab and Bb. No project reload is needed.
-
-To remove the script, deselect it in Live, close Live and move only the
-LPP3_NativeLab folder out of Remote Scripts. Select the stock surface after
-restarting. This does not restore factory firmware.
-
-## Limits and troubleshooting
-
-Sync is one-way, from Live. The script waits for two identical display ticks,
-matches exact interval tuples and sends no update for unsupported scales or
-when global scale mode is off. The last device scale remains active. See
-[LPP3_NativeLab/protocol.py](LPP3_NativeLab/protocol.py) for all 16 mappings.
-The device may start in Chromatic; the extension does not force Scale mode.
-No per-clip sync, acknowledgement, automatic retry on silent loss or reverse sync.
-
-Check Live's Log.txt for NativeLab identified and NativeLab TX. TX reports
-a host send, not a device acknowledgement. Check Port 3, the firmware build
-and the selected scale before reporting a problem. Share only relevant,
-redacted lines, never complete logs or firmware images.
+See [FIRMWARE.md](FIRMWARE.md) for source builds and recovery. The legacy
+Python wizard remains available for developers. The Live script runs inside
+Live's own Python environment. Do not post firmware images or private logs.
 
 ## Credits
 
 Inspired by [ROLI for Live](https://github.com/ehsuun/ROLI-for-Live).
-The build uses external [CoreFW tools](https://github.com/anthonyhfm/launchpad-core-firmware)
-for format conversion, not the CoreFW firmware. The original Live script
-is imported at runtime, not redistributed. Third-party components retain
-their own terms. No open-source license has been selected for this snapshot.
-
+Source builds use [CoreFW tools](https://github.com/anthonyhfm/launchpad-core-firmware)
+for format conversion, not the CoreFW firmware. The original Live script is
+imported at runtime. Third-party notices are available inside the installer.
+No open-source license has been selected for this snapshot.

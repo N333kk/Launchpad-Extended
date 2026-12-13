@@ -7,3 +7,7 @@ Lab483/
 *.zip
 __pycache__/
 *.pyc
+build/
+dist/
+*.spec
+*.exe
