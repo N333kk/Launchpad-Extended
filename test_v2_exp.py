@@ -1,20 +1,23 @@
 """Offline Unicorn ARM emulation test suite for ScaleBridge V2 experimental firmware.
 
 Validates:
-- SysEx ingress (LPS\\x01, LPS\\x02, LPS\\x03, LPS\\x05) and device TX (LPS\\x04) + stock passthrough
+- SysEx ingress (LPS\\x01, LPS\\x02, LPS\\x03, LPS\\x05, LPS\\x06) and device TX (LPS\\x04, LPS\\x07) + stock passthrough
 - All 35 Live 13 scales x 12 roots (420 pairs) across Scaler, Note Mode (Scale & Chromatic),
   Chord Mode (including 8/9/10-note scales with zero asserts), Sequencer Play Area,
   ScaleRootSelectView, and ScaleTypeSelectView safety
 - Per-note / per-degree / ROLI Rainbow LED coloring in Note Mode (render + press/release)
   and Sequencer Play Area (Scale/Chromatic/Drum tracks, playing/out-of-range/dup_map)
 - Simulated LPP3_NativeLab Remote Script default COLOR_TRACK (ROLI-style track color sync),
-  closed-loop bidirectional Launchpad <-> Live -> ROLI sync, and loop-prevention checks
+  closed-loop bidirectional Launchpad <-> Live -> ROLI sync, mode locks, and boot/reconnect
+  Chromatic/Scale play-mode memory (Native, Always Scale, Always Chromatic, Remember Last)
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from struct import pack, unpack
 import sys
+import tempfile
 
 from unicorn import UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_THUMB, UC_PROT_EXEC, UC_PROT_READ, Uc
 from unicorn.arm_const import (
@@ -22,6 +25,7 @@ from unicorn.arm_const import (
     UC_ARM_REG_PC,
     UC_ARM_REG_R0,
     UC_ARM_REG_R1,
+    UC_ARM_REG_SB,
     UC_ARM_REG_SP,
     UC_ARM_REG_R4,
 )
@@ -187,13 +191,23 @@ def run_suite() -> None:
 
     # Set up views pointing to real scale_model
     put(note_led_holder, note_leds)
-    put(note_settings, 0x104, 0, 0, note_settings_vals, 0)
+    put(note_settings, 4, 0, 0, note_settings_vals, 0)
     # octave=-1 (base C=36), scale_mode=1 (Scale), scale_overlap=0 (1 row per octave), chrom_overlap=3
     put(note_settings_vals, 0xFF, 1, 0, 3)
     put(note_view + 4, note_led_holder)
     u.mem_write(note_view + 0x120, b'\x15')  # pressed LED = 21 (green)
     put(note_view + 0x128, note_settings)
     put(note_view + 0x12C, scale_model)
+
+    # Simulate NoteModePadView::ctor capture hook (0x2a54c -> sb_capture_note_settings) as happens at boot
+    u.mem_write(note_view + 0x128, b'\x00' * 4)
+    u.reg_write(UC_ARM_REG_R4, note_view)
+    u.reg_write(UC_ARM_REG_SB, note_settings)
+    u.reg_write(UC_ARM_REG_SP, stack)
+    u.reg_write(UC_ARM_REG_LR, BASE + 0x2A550 + 1)
+    u.emu_start(BASE + 0x2A54C + 1, BASE + 0x2A550, count=2000)
+    assert word(note_view + 0x128) == note_settings
+    assert word(sb_ptr + 0x38) == note_settings
 
     put(chord_ctrl + 4, scale_model)
     put(chord_ctrl + 8, chord_notify)
@@ -677,17 +691,21 @@ def run_suite() -> None:
     rs_mod = importlib.util.module_from_spec(spec)
     sys.modules['LPP3_NativeLab'] = rs_mod
     spec.loader.exec_module(rs_mod)
+    prefs_tmp = tempfile.TemporaryDirectory()
+    rs_mod.Native.PREFS_PATH = Path(prefs_tmp.name) / 'prefs.json'
 
     assert not send(protocol.encode_palette(protocol.COLOR_NATIVE))
     surface = rs_mod.create_instance(None)
     assert surface.COLOR_MODE == protocol.COLOR_TRACK
     surface.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
-    surface.update_display()  # tick 1 -> sends LPS\x03 ROLI-style track color (Blue), sets pending scale
-    assert len(surface.tx) == 1 and surface.tx[0] == protocol.encode_track_palette(0x1A6BFF)
-    surface.update_display()  # tick 2 -> stable scale TX (LPS\x01 C Major), no duplicate palette TX
-    assert len(surface.tx) == 2 and surface.tx[1] == protocol.encode_v1(0, (0, 2, 4, 5, 7, 9, 11))
-    surface.update_display()  # tick 3 -> no duplicate TX
+    surface.update_display()  # tick 1 -> sends LPS\x03 track color + LPS\x06 play mode (default Scale)
+    assert surface.tx[0] == protocol.encode_track_palette(0x1A6BFF)
+    assert surface.tx[1] == protocol.encode_play_mode(1)
     assert len(surface.tx) == 2
+    surface.update_display()  # tick 2 -> stable scale TX (LPS\x01 C Major), no duplicate palette/play_mode TX
+    assert len(surface.tx) == 3 and surface.tx[2] == protocol.encode_v1(0, (0, 2, 4, 5, 7, 9, 11))
+    surface.update_display()  # tick 3 -> no duplicate TX
+    assert len(surface.tx) == 3
 
     # Changing selected_track.color updates LPS\x03 immediately across Red/Yellow/Green/Pink/White/Dark Grey
     track_samples = (0xFF3636, 0xFFF034, 0x1AFF2F, 0xFF3F8F, 0xFFFFFF, 0x3C3C3C)
@@ -918,16 +936,138 @@ def run_suite() -> None:
     rs_lock.song.root_note = 4
     rs_lock.update_display()
     rs_lock.update_display()
-    # Only palette sent, zero scale packets or queries
-    assert all(p[5] == 3 for p in rs_lock.tx)
+    # Only palette + one-shot boot play_mode sent, zero scale packets or queries
+    assert all(p[5] in (3, 6) for p in rs_lock.tx)
     rs_lock.receive_midi(tx_frames[0][1])
     assert rs_lock.song.root_note == 4
+
+    print('OK: Bidirectional firmware TX (LPS\\x04/LPS\\x05), closed-loop ROLI sync & mode locks verified')
+
+    # ------------------------------------------------------------------
+    # 8. Boot/Reconnect Chromatic/Scale Play-Mode Memory (LPS\x06 / LPS\x07)
+    # ------------------------------------------------------------------
+    # 8a. Firmware capture hook at 0x2a54c already captured note_settings during boot setup above
+    assert word(sb_ptr + 0x38) == note_settings
+
+    def cur_play_mode() -> int:
+        return u.mem_read(execute(0x437E, 0x6FFF0, note_settings, 1), 1)[0]
+
+    def force_boot_play_mode(val: int) -> None:
+        put(note_settings, 4, 0, 0, note_settings_vals, 0)
+        u.mem_write(note_settings_vals, pack('<8I', 0xFF, val, 0, 3, 0xFF, val, 0, 3))
+
+    # 8b. Host LPS\x06 sets Chromatic (0) / Scale (1) cleanly with zero hardware echo TX
+    force_boot_play_mode(0)  # simulated Chromatic boot default
+    tx_frames.clear()
+    assert not send(protocol.encode_play_mode(1))
+    assert cur_play_mode() == 1
+    assert word(note_settings + 8) == 0
+    assert tx_frames == []
+    assert not send(protocol.encode_play_mode(0))
+    assert cur_play_mode() == 0
+    assert tx_frames == []
+    assert send(bytes([240, 125, 76, 80, 83, 6, 2, 247]))  # invalid mode=2 rejected
+    assert send(bytes([240, 125, 76, 80, 83, 6, 247]))     # invalid len=7 rejected
+
+    # 8c. Manual NoteSettingsView::onPress toggle (pad 7) flips property[1] and emits 8-byte LPS\x07
+    ns_view = ram + 0x16000
+    put(ns_view + 0xC, note_settings)
+    tx_frames.clear()
+    execute(0x2E470, 0x6FFF0, ns_view, 7)  # 0 -> 1
+    assert cur_play_mode() == 1
+    assert word(note_settings + 8) == 0
+    assert len(tx_frames) == 1 and tx_frames[0][0] == 0x10 and protocol.decode_play_mode(tx_frames[0][1]) == 1
+    tx_frames.clear()
+    execute(0x2E470, 0x6FFF0, ns_view, 7)  # 1 -> 0
+    assert cur_play_mode() == 0
+    assert len(tx_frames) == 1 and protocol.decode_play_mode(tx_frames[0][1]) == 0
+
+    # 8d. Remote Script all 4 PLAY_MODE policies + persistent prefs.json across fresh instances
+    prefs_file = Path(prefs_tmp.name) / 'play_mode_prefs.json'
+
+    def new_pm_surface(play_mode):
+        inst = rs_mod.create_instance(None)
+        inst.PLAY_MODE = play_mode
+        inst.PREFS_PATH = prefs_file
+        inst.song = _ClosedLoopSong()
+        return inst
+
+    # Native: sends zero LPS\x06 on connect
+    pm_nat = new_pm_surface(protocol.PLAY_MODE_NATIVE)
+    pm_nat.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
+    pm_nat.update_display()
+    pm_nat.update_display()
+    assert not any(p[5] == 6 for p in pm_nat.tx)
+
+    # Always Scale: sends LPS\x06(1) once; does NOT override manual Chromatic toggle until reconnect
+    pm_as = new_pm_surface(protocol.PLAY_MODE_ALWAYS_SCALE)
+    pm_as.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
+    pm_as.update_display()
+    assert [p for p in pm_as.tx if p[5] == 6] == [protocol.encode_play_mode(1)]
+    pm_as.tx.clear()
+    pm_as.process_midi_bytes(bytes([240, 125, 76, 80, 83, 7, 0, 247]), lambda r, d: None)
+    pm_as.song.root_note = 5
+    for _ in range(5):
+        pm_as.update_display()
+    assert not any(p[5] == 6 for p in pm_as.tx)  # NEVER forces user back mid-session
+    pm_as.port_settings_changed()
+    pm_as.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
+    pm_as.update_display()
+    assert [p for p in pm_as.tx if p[5] == 6] == [protocol.encode_play_mode(1)]
+
+    # Always Chromatic: sends LPS\x06(0) once
+    pm_ac = new_pm_surface(protocol.PLAY_MODE_ALWAYS_CHROMATIC)
+    pm_ac.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
+    pm_ac.update_display()
+    assert [p for p in pm_ac.tx if p[5] == 6] == [protocol.encode_play_mode(0)]
+
+    # Remember Last: persists across fresh Native instances / power-cycles via prefs.json
+    if prefs_file.exists():
+        prefs_file.unlink()
+    pm_r1 = new_pm_surface(protocol.PLAY_MODE_REMEMBER_LAST)
+    pm_r1.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
+    pm_r1.update_display()
+    assert [p for p in pm_r1.tx if p[5] == 6] == [protocol.encode_play_mode(1)]  # initial default Scale
+    # Simulate hardware Chromatic toggle (from Scale=1 -> Chromatic=0) and feed LPS\x07(0) into Live
+    force_boot_play_mode(1)
+    tx_frames.clear()
+    execute(0x2E470, 0x6FFF0, ns_view, 7)
+    assert cur_play_mode() == 0
+    pm_r1.tx.clear()
+    pm_r1.process_midi_bytes(tx_frames[0][1], lambda r, d: None)
+    for _ in range(5):
+        pm_r1.update_display()
+    assert not any(p[5] == 6 for p in pm_r1.tx)
+    assert json.loads(prefs_file.read_text(encoding='utf8'))['last_scale_mode'] == 0
+
+    # Brand new instance simulates Live/USB restart -> Launchpad boots Chromatic(0), script restores Chromatic(0)
+    pm_r2 = new_pm_surface(protocol.PLAY_MODE_REMEMBER_LAST)
+    pm_r2.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
+    pm_r2.update_display()
+    assert [p for p in pm_r2.tx if p[5] == 6] == [protocol.encode_play_mode(0)]
+    # User switches hardware to Scale(1) -> persists 1
+    tx_frames.clear()
+    execute(0x2E470, 0x6FFF0, ns_view, 7)
+    pm_r2.process_midi_bytes(tx_frames[0][1], lambda r, d: None)
+    assert json.loads(prefs_file.read_text(encoding='utf8'))['last_scale_mode'] == 1
+
+    # Fresh Launchpad reboot: firmware starts Chromatic(0), new Native instance restores Scale(1) in Unicorn!
+    force_boot_play_mode(0)
+    pm_r3 = new_pm_surface(protocol.PLAY_MODE_REMEMBER_LAST)
+    pm_r3.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
+    pm_r3.update_display()
+    restored_pkt = next(p for p in pm_r3.tx if p[5] == 6)
+    assert restored_pkt == protocol.encode_play_mode(1)
+    assert not send(restored_pkt)
+    assert cur_play_mode() == 1
+
+    prefs_tmp.cleanup()
 
     # ROM immutability check
     assert u.mem_read(BASE, len(v2_bin)) == v2_bin
     assert not assert_hits
     assert len(stock_bin) == len(v2_bin)
-    print('OK: Bidirectional firmware TX (LPS\\x04/LPS\\x05), closed-loop ROLI sync & mode locks verified')
+    print('OK: Boot/reconnect Chromatic/Scale play-mode memory (LPS\\x06/LPS\\x07 & 4 policies) verified')
 
 
 if __name__ == '__main__':

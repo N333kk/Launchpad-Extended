@@ -66,6 +66,8 @@ sb_midi_rx:
     ldr r1, [r6]
     cmp r1, #7
     beq sb_rx_len_ok
+    cmp r1, #8
+    beq sb_rx_len_ok
     cmp r1, #9
     beq sb_rx_len_ok
     cmp r1, #10
@@ -139,6 +141,8 @@ sb_sig_loop:
     beq sb_cmd_v3
     cmp r0, #5
     beq sb_cmd_v5
+    cmp r0, #6
+    beq sb_cmd_v6
     b sb_reject
 
 sb_cmd_v1:
@@ -372,6 +376,35 @@ sb_cmd_v5:
     bne sb_reject
     mov r0, r5
     bl sb_tx_state
+    b sb_done_ok
+
+sb_cmd_v6:
+    cmp r8, #8
+    bne sb_reject
+    ldrb r7, [r4, #6]            @ scale_mode 0=Chromatic, 1=Scale
+    cmp r7, #1
+    bhi sb_reject
+    ldr.w r10, [r9, #0x38]       @ captured note_settings_model*
+    cmp r10, #0
+    beq sb_reject
+    ldr.w r0, [r10, #8]          @ busy check
+    cmp r0, #0
+    bne sb_reject
+    mov r0, r10
+    movs r1, #1
+    ldr r3, [r6]
+    blx r3
+    ldrb r0, [r0]
+    cmp r0, r7
+    beq sb_done_ok
+    mov r0, r10
+    movs r1, #1
+    ldr r3, [r6, #4]
+    blx r3
+    strb r7, [r0]
+    mov r0, r10
+    ldr r3, [r6, #8]
+    blx r3
     b sb_done_ok
 
 sb_publish:
@@ -974,3 +1007,73 @@ sb_tx_get_prop:
     .word 0x0801437f
 sb_tx_sysex_fn:
     .word 0x08065607
+
+@ ----------------------------------------------------------------------------
+@ Capture NoteSettings Model* during NoteModePadView::ctor (0x2a54c):
+@ Preserves ALL registers r0..r11 and executes replaced `str.w sb, [r4, #0x128]`.
+@ ----------------------------------------------------------------------------
+sb_capture_note_settings:
+    str.w sb, [r4, #0x128]
+    push {r0, lr}
+    bl sb_get_sb
+    cbz r0, sb_cns_done
+    str.w sb, [r0, #0x38]
+sb_cns_done:
+    pop {r0, pc}
+
+@ ----------------------------------------------------------------------------
+@ Manual NoteSettingsView::onPress notify wrapper (0x2e524):
+@ Calls stock Model::notify(0x08014267), then sends 8-byte LPS\x07 play mode.
+@ ----------------------------------------------------------------------------
+sb_note_settings_notify_tx:
+    push {r4, lr}
+    mov r4, r0
+    ldr r3, sb_tx_notify_fn
+    blx r3
+    mov r0, r4
+    bl sb_tx_play_mode
+    pop {r4, pc}
+
+@ ----------------------------------------------------------------------------
+@ sb_tx_play_mode(r0=note_settings):
+@   Builds F0 7D 4C 50 53 07 <scale_mode: 0|1> F7 at [sb+0x40..+0x47] -> Port 3
+@ ----------------------------------------------------------------------------
+sb_tx_play_mode:
+    push {r4, r5, lr}
+    sub sp, #8
+    mov r4, r0
+    bl sb_get_sb
+    mov r5, r0
+    cbz r5, sb_txpm_done
+    mov r0, r4
+    movs r1, #1
+    ldr r3, sb_tx_get_prop
+    blx r3
+    ldrb r0, [r0]
+    and r0, r0, #1
+    add.w r2, r5, #0x40
+    movs r1, #240
+    strb r1, [r2]
+    movs r1, #125
+    strb r1, [r2, #1]
+    movs r1, #76
+    strb r1, [r2, #2]
+    movs r1, #80
+    strb r1, [r2, #3]
+    movs r1, #83
+    strb r1, [r2, #4]
+    movs r1, #7
+    strb r1, [r2, #5]
+    strb r0, [r2, #6]
+    movs r1, #247
+    strb r1, [r2, #7]
+    str r2, [sp]
+    movs r1, #8
+    str r1, [sp, #4]
+    movs r0, #0x10
+    mov r1, sp
+    ldr r3, sb_tx_sysex_fn
+    blx r3
+sb_txpm_done:
+    add sp, #8
+    pop {r4, r5, pc}

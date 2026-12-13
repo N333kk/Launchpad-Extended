@@ -31,6 +31,11 @@ SYNC_LIVE_MASTER = 'live_master'
 SYNC_LAUNCHPAD_MASTER = 'launchpad_master'
 SYNC_LOCKED = 'locked'
 
+PLAY_MODE_NATIVE = 'native'
+PLAY_MODE_ALWAYS_SCALE = 'always_scale'
+PLAY_MODE_ALWAYS_CHROMATIC = 'always_chromatic'
+PLAY_MODE_REMEMBER_LAST = 'remember_last'
+
 # Exact 35 Live 13.0b26 scale names keyed by semitone intervals
 INTERVALS_TO_LIVE13_NAME = {
     (0, 2, 4, 5, 7, 9, 11): 'Major',
@@ -209,3 +214,20 @@ def resolve_live_scale_name(intervals, live_scales=None):
             if tuple(item_steps) == steps:
                 return str(name)
     return INTERVALS_TO_LIVE13_NAME.get(steps)
+
+
+def encode_play_mode(scale_mode):
+    """Encode Note Mode Chromatic (0) / Scale (1) into the 8-byte LPS\\x06 SysEx message."""
+    if type(scale_mode) is not int or scale_mode not in (0, 1):
+        raise ValueError('unsupported play mode')
+    return bytes([240, 125, 76, 80, 83, 6, scale_mode, 247])
+
+
+def decode_play_mode(midi_bytes):
+    """Decode an 8-byte LPS\\x07 device play mode report -> 0 (Chromatic), 1 (Scale), or None."""
+    data = tuple(midi_bytes)
+    if len(data) != 8 or data[:6] != (240, 125, 76, 80, 83, 7) or data[7] != 247:
+        return None
+    if data[6] not in (0, 1):
+        return None
+    return data[6]

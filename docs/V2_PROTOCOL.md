@@ -2,7 +2,7 @@
 
 This document specifies the experimental V2 extensions implemented on the `exp/full-live-scales` branch (`ScaleBridge/v2_engine.s`, `build_v2_exp.py`, and `LPP3_NativeLab/protocol.py`).
 
-> **Verification status:** Verified offline in Unicorn ARM Thumb emulation across 192 RC1 pairs, all 420 Ableton Live 13 scale×root pairs (`35 × 12`), all 4 color modes across Note Mode and Sequencer Play Area, `LPS\x04`/`LPS\x05` bidirectional device reporting, and closed-loop `Launchpad <-> LPP3_NativeLab -> simulated ROLI` playback. Bidirectional TX hooks await user confirmation for physical reflashing and testing.
+> **Verification status:** Verified offline in Unicorn ARM Thumb emulation across 192 RC1 pairs, all 420 Ableton Live 13 scale×root pairs (`35 × 12`), all 4 color modes across Note Mode and Sequencer Play Area, `LPS\x04`/`LPS\x05` bidirectional device reporting, closed-loop `Launchpad <-> LPP3_NativeLab -> simulated ROLI` playback, and `LPS\x06`/`LPS\x07` boot/reconnect Chromatic/Scale play-mode memory. Pending user confirmation for reflashing V2 and physical testing.
 
 ## 1. SysEx Protocol (`Port 3`, Manufacturer `0x7D`, Signature `'L' 'P' 'S'`)
 
@@ -68,6 +68,23 @@ F0 7D 4C 50 53 05 F7
 
 - Requests an immediate `LPS\x04` state report from the firmware (used by `SYNC_LAUNCHPAD_MASTER` on connect).
 
+### `LPS\x06` — Host Play Mode Set (Host -> Launchpad, 8 bytes)
+
+```text
+F0 7D 4C 50 53 06 <scale_mode: 0 | 1> F7
+```
+
+- Applies `0` (Chromatic) or `1` (Scale) once on device identification/reconnect by updating the captured `note_settings` model (`[sb+0x38]`, property `1`) without echoing `LPS\x07`. Never forces the layout mid-session when the user manually switches between Chromatic and Scale.
+
+### `LPS\x07` — Device Play Mode Report (Launchpad -> Host, 8 bytes)
+
+```text
+F0 7D 4C 50 53 07 <scale_mode: 0 | 1> F7
+```
+
+- Emitted over Port 3 (`0x10`) when the user manually toggles Chromatic / Scale in `NoteSettingsView` (`0x2e524`).
+- `LPP3_NativeLab` persists `last_scale_mode` in `%APPDATA%\ScaleBridge-Native\prefs.json` and supports 4 `PLAY_MODE` policies (`PLAY_MODE_REMEMBER_LAST` default, `PLAY_MODE_ALWAYS_SCALE`, `PLAY_MODE_ALWAYS_CHROMATIC`, `PLAY_MODE_NATIVE`).
+
 ## 2. Firmware Hooks, Bidirectional Host Sync & Safety Guarantees
 
 - **RAM Sideband**: Boot allocation at `0x4d04e` expands from `8` bytes (`20`-byte adapter) to `80` bytes (adding a persistent 16-byte TX buffer at `+0x40..+0x4F`), anchored by the existing global adapter pointer at `0x200007c0`.
@@ -79,13 +96,15 @@ F0 7D 4C 50 53 05 F7
   - `ChordModeModelController` voicing table (`0x2bf66`, removing the `len 5..8` assert trap at `0x2bf84`) and interval table (`0x2bfae`).
   - `Sequencer Play Area` (`0x4a08`): delegates `<= 7`-note scales to stock layout, maps `8`-note scales as 8 columns/row (no duplicate column), and packs `9–10`-note scales sequentially within the existing `224`-byte grid buffer. `PerformancePadView::getColor` (`0x1310`, `0x133c`) and all `9` LED-write callers apply `LPS\x03` palette colors to idle Scale/Chromatic Play Area pads while preserving Drum tracks, active steps, playing highlights, and out-of-range feedback.
   - **Bidirectional reporting**: `ScaleTypeSelectView::onPress` (`0x2df5a`) and `ScaleRootSelectView::onPress` (`0x2e040`) tail-call `sb_manual_notify_tx`, updating all local views first and sending `LPS\x04` over Port 3 (`0x08065607`). `LPP3_NativeLab` supports `SYNC_BIDIRECTIONAL` (default, with 3-tick holdoff & Launchpad-only scale protection), `SYNC_LIVE_MASTER`, `SYNC_LAUNCHPAD_MASTER`, and `SYNC_LOCKED`.
+  - **Play-mode memory**: `NoteModePadView::ctor` (`0x2a54c`) captures `note_settings` into `[sb+0x38]`, `sb_cmd_v6` handles `LPS\x06`, and `NoteSettingsView::onPress` (`0x2e524`) tail-calls `sb_note_settings_notify_tx` to report manual Chromatic/Scale toggles via `LPS\x07`.
 
 ## 3. Offline Emulation Results (`test_v2_exp.py`)
 
 Executed via `uv run --python 3.12 --with keystone-engine --with unicorn python -B test_v2_exp.py`:
 
-- **Build**: `1,852` bytes of Thumb-2 extension code in free flash (`0x6c000`), `2,228` changed decoded bytes, bitwise CRC-32 and `14,338` SysEx frames validated.
+- **Build**: `2,044` bytes of Thumb-2 extension code in free flash (`0x6c000`), `2,426` changed decoded bytes, bitwise CRC-32 and `14,338` SysEx frames validated.
 - **RC1 parity**: `192` root×scale pairs + repeat suppression + early-frame & port filtering.
 - **Full Live 13 coverage**: All `35` scales × `12` roots (`420` pairs) passed with zero `0x40ea` firmware assertions across `Scaler`, `NoteModePadView` (Scale & Chromatic), `ChordModeModelController`, `Sequencer Play Area`, `ScaleRootSelectView`, and `ScaleTypeSelectView` safety.
 - **Note Mode & Sequencer Play Area coloring**: All 4 `color_mode` values (`0..3`), press/release restoration, `dup_map` dual-pad writes, Drum track preservation, Chromatic Play Area in/out-of-scale separation, playing/out-of-range preservation, invalid `LPS\x03` rejections, and simulated `LPP3_NativeLab` default `COLOR_TRACK` (ROLI-style track color sync) playback verified.
 - **Bidirectional & Closed-Loop ROLI Sync**: Verified manual Root/Scale hardware presses (`LPS\x04`), zero hardware echo on host writes, `LPS\x05` host queries, preservation of custom scale on manual Root press, `Launchpad <-> LPP3_NativeLab -> simulated ROLI` propagation without loopback ticks, Launchpad-only scale preservation (Marva), and all 4 `SYNC_*` modes.
+- **Boot/Reconnect Play-Mode Memory**: Verified `0x2a54c` capture, `LPS\x06` (`0/1`) + invalid rejections, `0x2e470` manual Chromatic/Scale toggle (`LPS\x07`), zero mid-session override, and `%APPDATA%\ScaleBridge-Native\prefs.json` persistence across all 4 `PLAY_MODE_*` policies.
