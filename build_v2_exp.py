@@ -84,6 +84,7 @@ def assemble_v2(start_offset: int) -> tuple[bytes, dict[str, int]]:
         'sb_manual_scale_check', 'sb_playarea_hook',
         'sb_note_color_packed', 'sb_write_led_packed', 'sb_note_release_color',
         'sb_pa_idle_color', 'sb_pa_apply_led',
+        'sb_tx_state', 'sb_manual_notify_tx',
     ]
     probe_src = '\n'.join(cleaned_lines + ['.align 2'] + [f'.word {name}' for name in export_names])
     full_bytes = asm_at(probe_src, start_offset)
@@ -127,9 +128,9 @@ def build(out_path: Path | None = None) -> tuple[Path, bytes, dict[str, int]]:
     assert image[START:START + len(code)] == b'\xff' * len(code)
     image[START:START + len(code)] = code
 
-    # 1. Boot adapter allocation 8 -> 64 bytes and init hook
+    # 1. Boot adapter allocation 8 -> 80 bytes (+0x40..+0x4f TX buffer) and init hook
     assert image[0x4D04E:0x4D050] == asm_at('movs r0, #8', 0x4D04E)
-    patch(0x4D04E, 'movs r0, #64', 2)
+    patch(0x4D04E, 'movs r0, #80', 2)
     assert image[0x4D060:0x4D064] == asm_at('bl 0x0805eada', 0x4D060)
     patch(0x4D060, branch_to(0x4D060, offs['sb_init']), 4)
 
@@ -258,6 +259,12 @@ def build(out_path: Path | None = None) -> tuple[Path, bytes, dict[str, int]]:
         patch(p_start, f'{set_r1}\n{set_r2}', 4)
         patch(p_start + 4, branch_to(p_start + 4, offs['sb_pa_apply_led']), 4)
         patch(p_start + 8, f'b.w 0x{BASE + p_end:08x}', 4)
+
+    # 10. Bidirectional hardware -> host state report hooks (ScaleType/Root press notify)
+    assert image[0x2DF5A:0x2DF5E] == asm_at('b.w 0x08014266', 0x2DF5A)
+    patch(0x2DF5A, f"b.w 0x{BASE + offs['sb_manual_notify_tx']:08x}", 4)
+    assert image[0x2E040:0x2E044] == asm_at('b.w 0x08014266', 0x2E040)
+    patch(0x2E040, f"b.w 0x{BASE + offs['sb_manual_notify_tx']:08x}", 4)
 
     assert START + len(code) <= FLASH_FREE_END
 

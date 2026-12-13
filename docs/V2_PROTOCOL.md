@@ -2,7 +2,7 @@
 
 This document specifies the experimental V2 extensions implemented on the `exp/full-live-scales` branch (`ScaleBridge/v2_engine.s`, `build_v2_exp.py`, and `LPP3_NativeLab/protocol.py`).
 
-> **Verification status:** Verified offline in Unicorn ARM Thumb emulation across 192 RC1 pairs, all 420 Ableton Live 13 scale×root pairs (`35 × 12`), and all 4 color modes across both Note Mode and Sequencer Play Area, plus simulated `LPP3_NativeLab` Remote Script playback. **Not yet tested or flashed on physical hardware.**
+> **Verification status:** Verified offline in Unicorn ARM Thumb emulation across 192 RC1 pairs, all 420 Ableton Live 13 scale×root pairs (`35 × 12`), all 4 color modes across Note Mode and Sequencer Play Area, `LPS\x04`/`LPS\x05` bidirectional device reporting, and closed-loop `Launchpad <-> LPP3_NativeLab -> simulated ROLI` playback. Bidirectional TX hooks await user confirmation for physical reflashing and testing.
 
 ## 1. SysEx Protocol (`Port 3`, Manufacturer `0x7D`, Signature `'L' 'P' 'S'`)
 
@@ -50,9 +50,27 @@ Default presets in `LPP3_NativeLab/protocol.py`:
 - `PALETTE_INTERVAL_VIVID = (94, 57, 45, 5, 9, 13, 60, 21, 33, 37, 49, 53)`
 - `PALETTE_ROLI_RAINBOW = (5, 60, 9, 96, 13, 21, 29, 37, 41, 45, 49, 53)`
 
-## 2. Firmware Hooks & Safety Guarantees
+### `LPS\x04` — Device State Report (Launchpad -> Host, 11 bytes)
 
-- **RAM Sideband**: Boot allocation at `0x4d04e` expands from `8` bytes (`20`-byte adapter) to `64` bytes, anchored by the existing global adapter pointer at `0x200007c0`.
+```text
+F0 7D 4C 50 53 04 <root: 0..11> <scale: 0..15 | 0x7F> <mask_lo7> <mask_hi5> F7
+```
+
+- Transmitted on USB MIDI Port 3 (`0x10`) whenever the user changes Root (`ScaleRootSelectView` `0x2e040`) or Scale (`ScaleTypeSelectView` `0x2df5a`) directly on the hardware, or in response to `LPS\x05`.
+- Host-initiated `LPS\x01`/`LPS\x02` updates do **not** trigger `LPS\x04`, preventing firmware-level echo loops.
+- `scale = 0x7F` indicates `custom_active == 1` (e.g. Root changed manually while a custom Live 13 scale is active); `mask_lo7`/`mask_hi5` encode the active 12-bit scale mask so Ableton Live (and connected controllers such as ROLI Piano M via ROLI for Live) can match the exact intervals without overwriting Launchpad-only patterns (`7`, `12` Marva, `13` Todi).
+
+### `LPS\x05` — Host State Query (Host -> Launchpad, 7 bytes)
+
+```text
+F0 7D 4C 50 53 05 F7
+```
+
+- Requests an immediate `LPS\x04` state report from the firmware (used by `SYNC_LAUNCHPAD_MASTER` on connect).
+
+## 2. Firmware Hooks, Bidirectional Host Sync & Safety Guarantees
+
+- **RAM Sideband**: Boot allocation at `0x4d04e` expands from `8` bytes (`20`-byte adapter) to `80` bytes (adding a persistent 16-byte TX buffer at `+0x40..+0x4F`), anchored by the existing global adapter pointer at `0x200007c0`.
 - **Bounds safety**: `ScaleTypeSelectView::onChange` (`0x2df7c`) indexes a 16-pad LED buffer without bounds checking and project save writes `mirror[1]` to `USER[77]`. `model.property[1]` is never set above `15`. Pressing any scale pad on the controller clears `custom_active = 0` (`0x2df44`).
 - **Engines patched**:
   - `Scaler::configure` (`0x4f96`) -> feeds `Sequencer` Scale tracks and `Note` quantize/filter.
@@ -60,12 +78,14 @@ Default presets in `LPP3_NativeLab/protocol.py`:
   - `NoteModePadView` interval table (`0x2b2b4`), LED builders (`0x2ae62`, `0x2b42c`), and release restore (`0x2a6cc`).
   - `ChordModeModelController` voicing table (`0x2bf66`, removing the `len 5..8` assert trap at `0x2bf84`) and interval table (`0x2bfae`).
   - `Sequencer Play Area` (`0x4a08`): delegates `<= 7`-note scales to stock layout, maps `8`-note scales as 8 columns/row (no duplicate column), and packs `9–10`-note scales sequentially within the existing `224`-byte grid buffer. `PerformancePadView::getColor` (`0x1310`, `0x133c`) and all `9` LED-write callers apply `LPS\x03` palette colors to idle Scale/Chromatic Play Area pads while preserving Drum tracks, active steps, playing highlights, and out-of-range feedback.
+  - **Bidirectional reporting**: `ScaleTypeSelectView::onPress` (`0x2df5a`) and `ScaleRootSelectView::onPress` (`0x2e040`) tail-call `sb_manual_notify_tx`, updating all local views first and sending `LPS\x04` over Port 3 (`0x08065607`). `LPP3_NativeLab` supports `SYNC_BIDIRECTIONAL` (default, with 3-tick holdoff & Launchpad-only scale protection), `SYNC_LIVE_MASTER`, `SYNC_LAUNCHPAD_MASTER`, and `SYNC_LOCKED`.
 
 ## 3. Offline Emulation Results (`test_v2_exp.py`)
 
 Executed via `uv run --python 3.12 --with keystone-engine --with unicorn python -B test_v2_exp.py`:
 
-- **Build**: `1,660` bytes of Thumb-2 extension code in free flash (`0x6c000`), `2,031` changed decoded bytes, bitwise CRC-32 and `14,338` SysEx frames validated.
+- **Build**: `1,852` bytes of Thumb-2 extension code in free flash (`0x6c000`), `2,228` changed decoded bytes, bitwise CRC-32 and `14,338` SysEx frames validated.
 - **RC1 parity**: `192` root×scale pairs + repeat suppression + early-frame & port filtering.
 - **Full Live 13 coverage**: All `35` scales × `12` roots (`420` pairs) passed with zero `0x40ea` firmware assertions across `Scaler`, `NoteModePadView` (Scale & Chromatic), `ChordModeModelController`, `Sequencer Play Area`, `ScaleRootSelectView`, and `ScaleTypeSelectView` safety.
 - **Note Mode & Sequencer Play Area coloring**: All 4 `color_mode` values (`0..3`), press/release restoration, `dup_map` dual-pad writes, Drum track preservation, Chromatic Play Area in/out-of-scale separation, playing/out-of-range preservation, invalid `LPS\x03` rejections, and simulated `LPP3_NativeLab` default `COLOR_TRACK` (ROLI-style track color sync) playback verified.
+- **Bidirectional & Closed-Loop ROLI Sync**: Verified manual Root/Scale hardware presses (`LPS\x04`), zero hardware echo on host writes, `LPS\x05` host queries, preservation of custom scale on manual Root press, `Launchpad <-> LPP3_NativeLab -> simulated ROLI` propagation without loopback ticks, Launchpad-only scale preservation (Marva), and all 4 `SYNC_*` modes.

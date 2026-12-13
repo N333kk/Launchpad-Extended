@@ -1,13 +1,14 @@
 """Offline Unicorn ARM emulation test suite for ScaleBridge V2 experimental firmware.
 
 Validates:
-- SysEx ingress (LPS\\x01, LPS\\x02, LPS\\x03) and stock passthrough
+- SysEx ingress (LPS\\x01, LPS\\x02, LPS\\x03, LPS\\x05) and device TX (LPS\\x04) + stock passthrough
 - All 35 Live 13 scales x 12 roots (420 pairs) across Scaler, Note Mode (Scale & Chromatic),
   Chord Mode (including 8/9/10-note scales with zero asserts), Sequencer Play Area,
   ScaleRootSelectView, and ScaleTypeSelectView safety
 - Per-note / per-degree / ROLI Rainbow LED coloring in Note Mode (render + press/release)
   and Sequencer Play Area (Scale/Chromatic/Drum tracks, playing/out-of-range/dup_map)
-- Simulated LPP3_NativeLab Remote Script default COLOR_TRACK (ROLI-style track color sync) & live scale emission
+- Simulated LPP3_NativeLab Remote Script default COLOR_TRACK (ROLI-style track color sync),
+  closed-loop bidirectional Launchpad <-> Live -> ROLI sync, and loop-prevention checks
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from unicorn.arm_const import (
     UC_ARM_REG_LR,
     UC_ARM_REG_PC,
     UC_ARM_REG_R0,
+    UC_ARM_REG_R1,
     UC_ARM_REG_SP,
     UC_ARM_REG_R4,
 )
@@ -126,6 +128,17 @@ def run_suite() -> None:
     for a in (0x4E9B8, 0x4B1D6, offs['sb_midi_rx']):
         u.hook_add(UC_HOOK_CODE, on_trace, begin=BASE + a, end=BASE + a)
 
+    tx_frames: list[tuple[int, bytes]] = []
+
+    def on_sysex_tx(cpu, pc, size, user):
+        port_mask = cpu.reg_read(UC_ARM_REG_R0)
+        desc_ptr = cpu.reg_read(UC_ARM_REG_R1)
+        data_ptr, length = unpack('<II', u.mem_read(desc_ptr, 8))
+        tx_frames.append((port_mask, bytes(u.mem_read(data_ptr, length))))
+        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+    u.hook_add(UC_HOOK_CODE, on_sysex_tx, begin=BASE + 0x55606, end=BASE + 0x55606)
+
     def execute(addr: int, end: int, *args: int) -> int:
         for i, val in enumerate(args):
             u.reg_write(UC_ARM_REG_R0 + i, val)
@@ -153,7 +166,7 @@ def run_suite() -> None:
     sb_ptr = word(ram + 0x7C0)
     assert sb_ptr == word(app + 0x28) and sb_ptr != 0
     assert word(app + 0x10C) == 0
-    assert u.mem_read(sb_ptr + 0x14, 44) == b'\x00' * 44
+    assert u.mem_read(sb_ptr + 0x14, 60) == b'\x00' * 60
     u.mem_write(ram + 0xE940, b'\x01')
 
     pkt_d_maj = protocol.encode_v1(2, (0, 2, 4, 5, 7, 9, 11))
@@ -699,8 +712,10 @@ def run_suite() -> None:
     assert surface.tx[before_reconnect] == protocol.encode_track_palette(0x1AFF2F)
 
     # Replay all emitted frames in Unicorn V2 firmware -> confirms color_mode=1 + green track palette + Note/PlayArea LEDs
+    tx_frames.clear()
     for pkt in surface.tx:
         assert not send(pkt), f'Unexpected passthrough for Remote Script packet {pkt.hex()}'
+    assert tx_frames == []  # host updates never echo LPS\x04 back!
     assert u.mem_read(sb_ptr + 0x28, 1) == bytes([protocol.COLOR_BY_DEGREE])
     root_led, scale_led = protocol.track_color_pair(0x1AFF2F)
     assert (root_led, scale_led) == (114, 22)
@@ -726,11 +741,186 @@ def run_suite() -> None:
             exp_col = root_led if note % 12 == 0 else scale_led
             assert pa_leds[3 * pad:3 * pad + 3] == bytes([exp_col, 0, 4])
 
+    print('OK: Simulated LPP3_NativeLab ROLI-style COLOR_TRACK + Note/PlayArea 35-scale V2 playback verified')
+
+    # ------------------------------------------------------------------
+    # 7. Bidirectional Sync: Hardware TX (LPS\x04 / LPS\x05) & Closed-Loop Live -> ROLI
+    # ------------------------------------------------------------------
+    # 7a. Native manual Root press (0x2e010) emits LPS\x04 once; repeat press emits nothing
+    tx_frames.clear()
+    assert not send(protocol.encode_v1(0, (0, 2, 4, 5, 7, 9, 11)))  # C Major
+    assert tx_frames == []
+    execute(0x2E010, 0x6FFF0, root_view, ROOT_PAD_OFFSETS[2])  # press D pad
+    assert len(tx_frames) == 1 and tx_frames[0][0] == 0x10
+    assert protocol.decode_state(tx_frames[0][1]) == (2, 1, (0, 2, 4, 5, 7, 9, 11))
+    execute(0x2E010, 0x6FFF0, root_view, ROOT_PAD_OFFSETS[2])  # repeat press -> no change, no TX
+    assert len(tx_frames) == 1
+
+    # 7b. Manual Root press while on custom scale preserves custom_active=1 and emits scale_idx=None (0x7F)
+    lydian_steps = (0, 2, 4, 6, 7, 9, 11)
+    assert not send(protocol.encode(0, lydian_steps))  # C Lydian
+    tx_frames.clear()
+    execute(0x2E010, 0x6FFF0, root_view, ROOT_PAD_OFFSETS[7])  # press G pad
+    assert u.mem_read(sb_ptr + 0x14, 1) == b'\x01'
+    assert len(tx_frames) == 1 and protocol.decode_state(tx_frames[0][1]) == (7, None, lydian_steps)
+
+    # 7c. Manual Scale press (0x2df32) clears custom_active and emits LPS\x04
+    cur_idx = u.mem_read(mirror + 1, 1)[0]
+    tx_frames.clear()
+    execute(0x2DF32, 0x6FFF0, type_view, cur_idx)  # same underlying index clears custom -> native
+    assert u.mem_read(sb_ptr + 0x14, 1) == b'\x00'
+    assert len(tx_frames) == 1 and protocol.decode_state(tx_frames[0][1])[1] == cur_idx
+
+    for s_idx, expected_steps in (
+        (2, (0, 2, 3, 5, 7, 9, 10)),    # Dorian
+        (8, (0, 3, 5, 6, 7, 10)),       # Minor Blues
+        (10, (0, 2, 3, 6, 7, 8, 11)),   # Hungarian Minor
+        (11, (0, 2, 3, 6, 7, 9, 10)),   # Dorian #4
+        (12, (0, 1, 4, 6, 7, 9, 11)),   # Marva (Launchpad-only)
+        (15, (0, 2, 3, 7, 8)),          # Hirajoshi
+    ):
+        tx_frames.clear()
+        execute(0x2DF32, 0x6FFF0, type_view, s_idx)
+        assert len(tx_frames) == 1
+        assert protocol.decode_state(tx_frames[0][1]) == (7, s_idx, expected_steps)
+
+    # 7d. Host LPS\x05 query returns current native and custom states via LPS\x04
+    tx_frames.clear()
+    assert not send(protocol.encode_query())
+    assert len(tx_frames) == 1 and protocol.decode_state(tx_frames[0][1]) == (7, 15, (0, 2, 3, 7, 8))
+    assert not send(protocol.encode(5, (0, 1, 2, 3, 5, 6, 7, 8, 9, 11)))  # F Messiaen 7
+    tx_frames.clear()
+    assert not send(protocol.encode_query())
+    assert len(tx_frames) == 1 and protocol.decode_state(tx_frames[0][1]) == (5, None, (0, 1, 2, 3, 5, 6, 7, 8, 9, 11))
+    assert send(bytes([240, 125, 76, 80, 83, 5, 0, 247]))  # invalid len=8 LPS\x05 rejected
+
+    # 7e. Closed-loop Launchpad <-> LPP3_NativeLab -> simulated ROLI for Live
+    name_to_steps = dict(sm.LIVE13_SCALES)
+    roli_events = []
+
+    class _ClosedLoopSong:
+        scale_mode = True
+
+        def __init__(self):
+            self._root = 0
+            self._scale_name = 'Major'
+            self.scale_intervals = name_to_steps['Major']
+            self.view = _StubView(_StubTrack(0x1A6BFF))
+
+        @property
+        def root_note(self):
+            return self._root
+
+        @root_note.setter
+        def root_note(self, val):
+            self._root = int(val) % 12
+            roli_events.append(('root', self._root))
+
+        @property
+        def scale_name(self):
+            return self._scale_name
+
+        @scale_name.setter
+        def scale_name(self, name):
+            self._scale_name = name
+            self.scale_intervals = name_to_steps[name]
+            roli_events.append(('scale', name))
+
+    rs_bi = rs_mod.create_instance(None)
+    rs_bi.song = _ClosedLoopSong()
+    rs_bi.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
+    rs_bi.update_display()
+    rs_bi.update_display()
+    # Sync firmware with initial Live C Major state
+    for p in rs_bi.tx:
+        assert not send(p)
+    rs_bi.tx.clear()
+    roli_events.clear()
+
+    # User manually selects Dorian (2), Minor Blues (8), Hungarian Minor (10), Dorian #4 (11), Hirajoshi (15) on Launchpad
+    for lp_idx, live_name in (
+        (2, 'Dorian'),
+        (8, 'Minor Blues'),
+        (10, 'Hungarian Minor'),
+        (11, 'Dorian #4'),
+        (15, 'Hirajoshi'),
+    ):
+        tx_frames.clear()
+        execute(0x2DF32, 0x6FFF0, type_view, lp_idx)
+        assert len(tx_frames) == 1
+        rs_bi.receive_midi(tx_frames[0][1])
+        assert rs_bi.song.scale_name == live_name
+        assert ('scale', live_name) in roli_events
+        roli_events.clear()
+        # 5 ticks must emit ZERO loopback scale TX packets!
+        rs_bi.tx.clear()
+        for _ in range(5):
+            rs_bi.update_display()
+        assert rs_bi.tx == [], f'Loopback TX detected after {live_name}: {rs_bi.tx}'
+
+    # User switches to Launchpad-only scale Marva (12) -> Live & Launchpad stay stable without overwriting Marva
+    tx_frames.clear()
+    execute(0x2DF32, 0x6FFF0, type_view, 12)
+    rs_bi.receive_midi(tx_frames[0][1])
+    assert rs_bi.song.scale_name == 'Hirajoshi'  # unchanged
+    for _ in range(5):
+        rs_bi.update_display()
+    assert rs_bi.tx == []
+
+    # Subsequent change in Live (F# Messiaen 7) immediately syncs back Live -> Launchpad
+    rs_bi.song.root_note = 6
+    rs_bi.song.scale_name = 'Messiaen 7'
+    rs_bi.update_display()
+    rs_bi.update_display()
+    assert len(rs_bi.tx) == 1 and not send(rs_bi.tx[-1])
+    # Now user presses root pad B (11) while custom F# Messiaen 7 is active -> ROLI/Live updates root=11!
+    tx_frames.clear()
+    execute(0x2E010, 0x6FFF0, root_view, ROOT_PAD_OFFSETS[11])
+    rs_bi.receive_midi(tx_frames[0][1])
+    assert rs_bi.song.root_note == 11
+    rs_bi.tx.clear()
+    for _ in range(5):
+        rs_bi.update_display()
+    assert rs_bi.tx == []
+
+    # Verify sync modes: SYNC_LIVE_MASTER, SYNC_LAUNCHPAD_MASTER, SYNC_LOCKED
+    rs_live = rs_mod.create_instance(None)
+    rs_live.SYNC_MODE = protocol.SYNC_LIVE_MASTER
+    rs_live.song = _ClosedLoopSong()
+    rs_live.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
+    rs_live.update_display()
+    rs_live.update_display()
+    rs_live.receive_midi(tx_frames[0][1])
+    assert rs_live.song.root_note == 0  # ignored Launchpad RX
+
+    rs_lp = rs_mod.create_instance(None)
+    rs_lp.SYNC_MODE = protocol.SYNC_LAUNCHPAD_MASTER
+    rs_lp.song = _ClosedLoopSong()
+    rs_lp.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
+    rs_lp.update_display()
+    assert rs_lp.tx[-1] == protocol.encode_query()
+    tx_frames.clear()
+    assert not send(protocol.encode_query())
+    rs_lp.receive_midi(tx_frames[0][1])
+    assert rs_lp.song.root_note == 11
+
+    rs_lock = rs_mod.create_instance(None)
+    rs_lock.SYNC_MODE = protocol.SYNC_LOCKED
+    rs_lock.song = _ClosedLoopSong()
+    rs_lock.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
+    rs_lock.song.root_note = 4
+    rs_lock.update_display()
+    rs_lock.update_display()
+    # Only palette sent, zero scale packets or queries
+    assert all(p[5] == 3 for p in rs_lock.tx)
+    rs_lock.receive_midi(tx_frames[0][1])
+    assert rs_lock.song.root_note == 4
+
     # ROM immutability check
     assert u.mem_read(BASE, len(v2_bin)) == v2_bin
     assert not assert_hits
     assert len(stock_bin) == len(v2_bin)
-    print('OK: Simulated LPP3_NativeLab ROLI-style COLOR_TRACK + Note/PlayArea 35-scale V2 playback verified')
+    print('OK: Bidirectional firmware TX (LPS\\x04/LPS\\x05), closed-loop ROLI sync & mode locks verified')
 
 
 if __name__ == '__main__':

@@ -24,6 +24,10 @@ sb_init:
     str r3, [r0, #0x34]
     str r3, [r0, #0x38]
     str r3, [r0, #0x3c]
+    str r3, [r0, #0x40]
+    str r3, [r0, #0x44]
+    str r3, [r0, #0x48]
+    str r3, [r0, #0x4c]
     adr r3, sb_methods
     str r3, [r0, #8]
     adds r2, r0, #8
@@ -60,6 +64,8 @@ sb_midi_rx:
     cmp r1, #2
     bne sb_rx_original
     ldr r1, [r6]
+    cmp r1, #7
+    beq sb_rx_len_ok
     cmp r1, #9
     beq sb_rx_len_ok
     cmp r1, #10
@@ -131,6 +137,8 @@ sb_sig_loop:
     beq sb_cmd_v2
     cmp r0, #3
     beq sb_cmd_v3
+    cmp r0, #5
+    beq sb_cmd_v5
     b sb_reject
 
 sb_cmd_v1:
@@ -357,6 +365,14 @@ sb_v3_copy:
     ldr r3, [r6, #4]
     blx r3
     strb r8, [r0]
+    b sb_publish
+
+sb_cmd_v5:
+    cmp r8, #7
+    bne sb_reject
+    mov r0, r5
+    bl sb_tx_state
+    b sb_done_ok
 
 sb_publish:
     ldr r0, [r5, #8]
@@ -869,3 +885,92 @@ sb_paal_write:
     strb r3, [r5, #2]
 sb_paal_done:
     pop {r4, r5, r6, pc}
+
+@ ----------------------------------------------------------------------------
+@ Bidirectional State TX (LPS\x04) & Manual Scale/Root Notify Wrapper:
+@   sb_manual_notify_tx(r0=scale_model)
+@   Calls stock Model::notify(0x08014267) first, then emits 11-byte LPS\x04 state.
+@ ----------------------------------------------------------------------------
+sb_manual_notify_tx:
+    push {r4, lr}
+    mov r4, r0
+    ldr r3, sb_tx_notify_fn
+    blx r3
+    mov r0, r4
+    bl sb_tx_state
+    pop {r4, pc}
+
+@ ----------------------------------------------------------------------------
+@ sb_tx_state(r0=scale_model):
+@   Builds F0 7D 4C 50 53 04 <root:0..11> <scale:0..15|0x7F> <mask_lo7> <mask_hi5> F7
+@   inside persistent sideband buffer [sb+0x40..+0x4a] and sends via Port 3 (0x10).
+@ ----------------------------------------------------------------------------
+sb_tx_state:
+    push {r4, r5, r6, r7, lr}
+    sub sp, #8
+    mov r4, r0
+    bl sb_get_sb
+    mov r5, r0
+    cbz r5, sb_tx_done
+    @ Read root (prop 0) and scale_idx (prop 1)
+    mov r0, r4
+    movs r1, #0
+    ldr r3, sb_tx_get_prop
+    blx r3
+    ldrb r6, [r0]
+    and r6, r6, #0x0f
+    mov r0, r4
+    movs r1, #1
+    ldr r3, sb_tx_get_prop
+    blx r3
+    ldrb r7, [r0]
+    and r7, r7, #0x0f
+    @ Determine mask13 + scale byte (0x7F if custom_active, else 0..15)
+    ldrb.w r0, [r5, #0x14]
+    cbz r0, sb_tx_native
+    movs r7, #0x7f
+    ldrh.w r0, [r5, #0x16]
+    b sb_tx_build
+sb_tx_native:
+    mov r0, r7
+    bl sb_get_mask13
+sb_tx_build:
+    add.w r2, r5, #0x40
+    movs r1, #240
+    strb r1, [r2]
+    movs r1, #125
+    strb r1, [r2, #1]
+    movs r1, #76
+    strb r1, [r2, #2]
+    movs r1, #80
+    strb r1, [r2, #3]
+    movs r1, #83
+    strb r1, [r2, #4]
+    movs r1, #4
+    strb r1, [r2, #5]
+    strb r6, [r2, #6]
+    strb r7, [r2, #7]
+    and r1, r0, #0x7f
+    strb r1, [r2, #8]
+    ubfx r1, r0, #7, #5
+    strb r1, [r2, #9]
+    movs r1, #247
+    strb r1, [r2, #10]
+    str r2, [sp]
+    movs r1, #11
+    str r1, [sp, #4]
+    movs r0, #0x10
+    mov r1, sp
+    ldr r3, sb_tx_sysex_fn
+    blx r3
+sb_tx_done:
+    add sp, #8
+    pop {r4, r5, r6, r7, pc}
+
+.align 2
+sb_tx_notify_fn:
+    .word 0x08014267
+sb_tx_get_prop:
+    .word 0x0801437f
+sb_tx_sysex_fn:
+    .word 0x08065607

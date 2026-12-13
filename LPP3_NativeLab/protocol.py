@@ -26,6 +26,50 @@ COLOR_BY_DEGREE = 1
 COLOR_BY_INTERVAL = 2
 COLOR_BY_PITCH_CLASS = 3
 
+SYNC_BIDIRECTIONAL = 'bidirectional'
+SYNC_LIVE_MASTER = 'live_master'
+SYNC_LAUNCHPAD_MASTER = 'launchpad_master'
+SYNC_LOCKED = 'locked'
+
+# Exact 35 Live 13.0b26 scale names keyed by semitone intervals
+INTERVALS_TO_LIVE13_NAME = {
+    (0, 2, 4, 5, 7, 9, 11): 'Major',
+    (0, 2, 3, 5, 7, 8, 10): 'Minor',
+    (0, 2, 3, 5, 7, 9, 10): 'Dorian',
+    (0, 2, 4, 5, 7, 9, 10): 'Mixolydian',
+    (0, 2, 4, 6, 7, 9, 11): 'Lydian',
+    (0, 1, 3, 5, 7, 8, 10): 'Phrygian',
+    (0, 1, 3, 5, 6, 8, 10): 'Locrian',
+    (0, 2, 4, 6, 8, 10): 'Whole Tone',
+    (0, 1, 3, 4, 6, 7, 9, 10): 'Half-whole Dim.',
+    (0, 2, 3, 5, 6, 8, 9, 11): 'Whole-half Dim.',
+    (0, 3, 5, 6, 7, 10): 'Minor Blues',
+    (0, 3, 5, 7, 10): 'Minor Pentatonic',
+    (0, 2, 4, 7, 9): 'Major Pentatonic',
+    (0, 2, 3, 5, 7, 8, 11): 'Harmonic Minor',
+    (0, 2, 4, 5, 7, 8, 11): 'Harmonic Major',
+    (0, 2, 3, 6, 7, 9, 10): 'Dorian #4',
+    (0, 1, 4, 5, 7, 8, 10): 'Phrygian Dominant',
+    (0, 2, 3, 5, 7, 9, 11): 'Melodic Minor',
+    (0, 2, 4, 6, 8, 9, 11): 'Lydian Augmented',
+    (0, 2, 4, 6, 7, 9, 10): 'Lydian Dominant',
+    (0, 1, 3, 4, 6, 8, 10): 'Super Locrian',
+    (0, 1, 3, 4, 5, 6, 8, 10): '8-Tone Spanish',
+    (0, 1, 4, 5, 7, 8, 11): 'Bhairav',
+    (0, 2, 3, 6, 7, 8, 11): 'Hungarian Minor',
+    (0, 2, 3, 7, 8): 'Hirajoshi',
+    (0, 1, 5, 7, 10): 'In-Sen',
+    (0, 1, 5, 6, 10): 'Iwato',
+    (0, 2, 3, 7, 9): 'Kumoi',
+    (0, 1, 3, 7, 8): 'Pelog Selisir',
+    (0, 1, 5, 7, 8): 'Pelog Tembung',
+    (0, 2, 3, 4, 6, 7, 8, 10, 11): 'Messiaen 3',
+    (0, 1, 2, 5, 6, 7, 8, 11): 'Messiaen 4',
+    (0, 1, 5, 6, 7, 11): 'Messiaen 5',
+    (0, 2, 4, 5, 6, 8, 10, 11): 'Messiaen 6',
+    (0, 1, 2, 3, 5, 6, 7, 8, 9, 11): 'Messiaen 7',
+}
+
 PALETTE_DEGREE_VIVID = (94, 45, 5, 9, 13, 21, 37, 53, 17, 33, 49, 3)
 PALETTE_INTERVAL_VIVID = (94, 57, 45, 5, 9, 13, 60, 21, 33, 37, 49, 53)
 PALETTE_ROLI_RAINBOW = (5, 60, 9, 96, 13, 21, 29, 37, 41, 45, 49, 53)
@@ -131,3 +175,37 @@ def encode_track_palette(rgb=None):
     """Encode a ROLI-style track-colored LPS\\x03 palette (bright root + matching scale hue)."""
     root_idx, scale_idx = track_color_pair(rgb)
     return encode_palette(COLOR_BY_DEGREE, (root_idx,) + (scale_idx,) * 11)
+
+
+def encode_query():
+    """Encode the 7-byte LPS\\x05 host query requesting current Launchpad scale state."""
+    return bytes([240, 125, 76, 80, 83, 5, 247])
+
+
+def decode_state(midi_bytes):
+    """Decode an 11-byte LPS\\x04 device state frame -> (root, scale_idx|None, intervals) or None."""
+    data = tuple(midi_bytes)
+    if len(data) != 11 or data[:6] != (240, 125, 76, 80, 83, 4) or data[10] != 247:
+        return None
+    root, scale_idx, mask_lo7, mask_hi5 = data[6], data[7], data[8], data[9]
+    if not 0 <= root < 12:
+        return None
+    if not (0 <= scale_idx < 16 or scale_idx == 0x7F):
+        return None
+    if not 0 <= mask_lo7 < 128 or not 0 <= mask_hi5 < 32:
+        return None
+    mask12 = mask_lo7 | (mask_hi5 << 7)
+    if not (mask12 & 1):
+        return None
+    intervals = tuple(k for k in range(12) if (mask12 >> k) & 1)
+    return root, (None if scale_idx == 0x7F else scale_idx), intervals
+
+
+def resolve_live_scale_name(intervals, live_scales=None):
+    """Map semitone intervals to Ableton Live's exact scale_name string, or None."""
+    steps = tuple(intervals)
+    if live_scales is not None:
+        for name, item_steps in live_scales:
+            if tuple(item_steps) == steps:
+                return str(name)
+    return INTERVALS_TO_LIVE13_NAME.get(steps)
