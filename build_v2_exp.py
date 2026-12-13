@@ -86,7 +86,7 @@ def assemble_v2(start_offset: int) -> tuple[bytes, dict[str, int]]:
         'sb_pa_idle_color', 'sb_pa_apply_led',
         'sb_tx_state', 'sb_manual_notify_tx',
         'sb_capture_note_settings', 'sb_note_settings_notify_tx', 'sb_tx_play_mode',
-        'sb_persist_play_mode',
+        'sb_persist_note_settings',
     ]
     probe_src = '\n'.join(cleaned_lines + ['.align 2'] + [f'.word {name}' for name in export_names])
     full_bytes = asm_at(probe_src, start_offset)

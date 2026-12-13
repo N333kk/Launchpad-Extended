@@ -31,6 +31,7 @@ from unicorn.arm_const import (
     UC_ARM_REG_R5,
     UC_ARM_REG_R6,
     UC_ARM_REG_R7,
+    UC_ARM_REG_R8,
     UC_ARM_REG_SB,
     UC_ARM_REG_SP,
 )
@@ -223,7 +224,8 @@ def run_suite() -> None:
     sb_ptr = word(ram + 0x7C0)
     assert sb_ptr == word(app + 0x28) and sb_ptr != 0
     assert word(app + 0x10C) == 0
-    assert u.mem_read(sb_ptr + 0x14, 76) == (b'\x00' * 40) + b'\xff' + (b'\x00' * 35)
+    # +0x14..+0x3b (40B zeros), +0x3c=0xFF, +0x3d=0x00, +0x3e=0xFF, +0x3f=0xFF, +0x40..+0x5f (32B zeros)
+    assert u.mem_read(sb_ptr + 0x14, 76) == (b'\x00' * 40) + b'\xff\x00\xff\xff' + (b'\x00' * 32)
     u.mem_write(ram + 0xE940, b'\x01')
 
     pkt_d_maj = protocol.encode_v1(2, (0, 2, 4, 5, 7, 9, 11))
@@ -253,7 +255,7 @@ def run_suite() -> None:
     put(note_view + 0x12C, scale_model)
 
     # Simulate NoteModePadView::ctor capture hook (0x2a54c -> sb_capture_note_settings) as happens at boot
-    # Verify all caller/callee-saved registers r0..r6 stay intact across 0x2a54c -> 0x2a55c (`bl #0x52f6`).
+    # Verify all caller/callee-saved registers r0..r8 stay intact across 0x2a54c -> 0x2a55c (`bl #0x52f6`).
     u.mem_write(note_view + 0x128, b'\x00' * 4)
     u.reg_write(UC_ARM_REG_R0, 0x11111111)
     u.reg_write(UC_ARM_REG_R1, 0x22222222)
@@ -262,6 +264,8 @@ def run_suite() -> None:
     u.reg_write(UC_ARM_REG_R4, note_view)
     u.reg_write(UC_ARM_REG_R5, 0x55555555)
     u.reg_write(UC_ARM_REG_R6, 0x66666666)
+    u.reg_write(UC_ARM_REG_R7, 0x77777777)
+    u.reg_write(UC_ARM_REG_R8, 0x88888888)
     u.reg_write(UC_ARM_REG_SB, note_settings)
     u.reg_write(UC_ARM_REG_SP, stack)
     u.reg_write(UC_ARM_REG_LR, BASE + 0x2A550 + 1)
@@ -272,9 +276,11 @@ def run_suite() -> None:
     assert u.reg_read(UC_ARM_REG_R3) == 0x44444444
     assert u.reg_read(UC_ARM_REG_R5) == 0x55555555
     assert u.reg_read(UC_ARM_REG_R6) == 0x66666666
+    assert u.reg_read(UC_ARM_REG_R7) == 0x77777777
+    assert u.reg_read(UC_ARM_REG_R8) == 0x88888888
     assert word(note_view + 0x128) == note_settings
     assert word(sb_ptr + 0x38) == note_settings
-    assert u.mem_read(sb_ptr + 0x3C, 1) == b'\xff'
+    assert u.mem_read(sb_ptr + 0x3C, 4) == b'\xff\x00\xff\xff'
 
     put(chord_ctrl + 4, scale_model)
     put(chord_ctrl + 8, chord_notify)
@@ -1016,12 +1022,18 @@ def run_suite() -> None:
     def cur_play_mode() -> int:
         return u.mem_read(execute(0x437E, 0x6FFF0, note_settings, 1), 1)[0]
 
-    def force_boot_play_mode(val: int) -> None:
+    def cur_scale_overlap() -> int:
+        return u.mem_read(execute(0x437E, 0x6FFF0, note_settings, 2), 1)[0]
+
+    def cur_chrom_overlap() -> int:
+        return u.mem_read(execute(0x437E, 0x6FFF0, note_settings, 3), 1)[0]
+
+    def force_boot_play_mode(val: int, scale_ov: int = 3, chrom_ov: int = 3) -> None:
         put(note_settings, 4, 0, 0, note_settings_vals, 0)
-        u.mem_write(note_settings_vals, pack('<8I', 0xFF, val, 0, 3, 0xFF, val, 0, 3))
+        u.mem_write(note_settings_vals, pack('<8I', 0xFF, val, scale_ov, chrom_ov, 0xFF, val, scale_ov, chrom_ov))
 
     # 8b. Host LPS\x06 sets Chromatic (0) / Scale (1) cleanly in RAM with ZERO NAFFS writes or LPS\x07 echo
-    force_boot_play_mode(0)  # simulated Chromatic boot default
+    force_boot_play_mode(0)  # simulated Chromatic boot default (mode=0, scale_ov=3, chrom_ov=3)
     tx_frames.clear()
     naffs_writes.clear()
     assert not send(protocol.encode_play_mode(1))
@@ -1036,50 +1048,60 @@ def run_suite() -> None:
     assert send(bytes([240, 125, 76, 80, 83, 6, 2, 247]))  # invalid mode=2 rejected
     assert send(bytes([240, 125, 76, 80, 83, 6, 247]))     # invalid len=7 rejected
 
-    # 8c. Manual NoteSettingsView::onPress toggle (pad 7) flips property[1], writes NAFFS, & emits LPS\x07
+    # 8c. Manual NoteSettingsView::onPress toggles save v2 record (mode, scale_overlap, chrom_overlap)
     ns_view = ram + 0x16000
     put(ns_view + 0xC, note_settings)
     naffs_store.clear()
     naffs_writes.clear()
     tx_frames.clear()
-    execute(0x2E470, 0x6FFF0, ns_view, 7)  # 0 -> 1
-    assert cur_play_mode() == 1
+    execute(0x2E470, 0x6FFF0, ns_view, 7)  # Chromatic(0)->Scale(1), overlaps stay (3, 3)
+    assert cur_play_mode() == 1 and cur_scale_overlap() == 3 and cur_chrom_overlap() == 3
     assert word(note_settings + 8) == 0
     assert len(tx_frames) == 1 and tx_frames[0][0] == 0x10 and protocol.decode_play_mode(tx_frames[0][1]) == 1
     assert len(naffs_writes) == 1
     w1_type, w1_idx, w1_src, w1_data, w1_app, w1_cb, w1_ctx = naffs_writes[0]
     assert (w1_type, w1_idx, w1_app, w1_cb, w1_ctx) == (0x53, 0, 0, 0, 0)
     assert w1_src in (sb_ptr + 0x50, sb_ptr + 0x58)
-    assert w1_data == bytes([0x53, 0x42, 0x01, 1, 0, 0, 0, 0xB5 ^ 1])
+    assert w1_data == bytes([0x53, 0x42, 0x02, 1, 3, 3, 0, 0xB6 ^ 1 ^ 3 ^ 3])
     assert u.mem_read(sb_ptr + 0x3C, 1) == b'\x01'
+    assert u.mem_read(sb_ptr + 0x3E, 2) == bytes([3, 3])
 
-    # Pressing Overlap pad (pad 0) changes overlap, NOT scale_mode -> ZERO extra NAFFS writes (flash wear protection)
+    # Set Scale Overlap = Off (1 row/oct = 0 via pad 0 in Scale mode) -> writes v2 using alternate ping-pong slot
     execute(0x2E470, 0x6FFF0, ns_view, 0)
-    assert cur_play_mode() == 1
-    assert len(naffs_writes) == 1
-
-    # Manual 1 -> 0 toggle uses alternate ping-pong buffer & writes Chromatic (0)
-    tx_frames.clear()
-    execute(0x2E470, 0x6FFF0, ns_view, 7)  # 1 -> 0
-    assert cur_play_mode() == 0
-    assert len(tx_frames) == 1 and protocol.decode_play_mode(tx_frames[0][1]) == 0
+    assert cur_play_mode() == 1 and cur_scale_overlap() == 0 and cur_chrom_overlap() == 3
     assert len(naffs_writes) == 2
     w2_type, w2_idx, w2_src, w2_data, w2_app, w2_cb, w2_ctx = naffs_writes[1]
     assert (w2_type, w2_idx, w2_app, w2_cb, w2_ctx) == (0x53, 0, 0, 0, 0)
     assert w2_src in (sb_ptr + 0x50, sb_ptr + 0x58) and w2_src != w1_src
-    assert w2_data == bytes([0x53, 0x42, 0x01, 0, 0, 0, 0, 0xB5 ^ 0])
-    assert u.mem_read(sb_ptr + 0x3C, 1) == b'\x00'
+    assert w2_data == bytes([0x53, 0x42, 0x02, 1, 0, 3, 0, 0xB6 ^ 1 ^ 0 ^ 3])
 
-    # 8d. Simulated STANDALONE cold reboots (zero host MIDI / Ableton) restore NAFFS mode automatically
-    def reboot_standalone(stock_default_mode: int = 0) -> None:
-        # Simulate fresh power-on SRAM init via 0x4d046..0x4d066 (calls sb_init) + NoteModePadView::ctor
+    # Re-pressing pad 0 (already scale_overlap == 0) is deduplicated -> ZERO extra NAFFS writes!
+    execute(0x2E470, 0x6FFF0, ns_view, 0)
+    assert len(naffs_writes) == 2
+
+    # Switch to Chromatic (pad 7 -> 0), set Chromatic Overlap = 5 (pad 2), then switch back to Scale (pad 7 -> 1)
+    execute(0x2E470, 0x6FFF0, ns_view, 7)  # Scale -> Chromatic
+    assert len(naffs_writes) == 3
+    assert naffs_writes[-1][3] == bytes([0x53, 0x42, 0x02, 0, 0, 3, 0, 0xB6 ^ 0 ^ 0 ^ 3])
+    execute(0x2E470, 0x6FFF0, ns_view, 2)  # Chromatic Overlap = 5
+    assert cur_play_mode() == 0 and cur_scale_overlap() == 0 and cur_chrom_overlap() == 5
+    assert len(naffs_writes) == 4
+    assert naffs_writes[-1][3] == bytes([0x53, 0x42, 0x02, 0, 0, 5, 0, 0xB6 ^ 0 ^ 0 ^ 5])
+    execute(0x2E470, 0x6FFF0, ns_view, 7)  # Chromatic -> Scale
+    assert cur_play_mode() == 1 and cur_scale_overlap() == 0 and cur_chrom_overlap() == 5
+    assert len(naffs_writes) == 5
+    assert naffs_writes[-1][3] == bytes([0x53, 0x42, 0x02, 1, 0, 5, 0, 0xB6 ^ 1 ^ 0 ^ 5])
+
+    # 8d. Simulated STANDALONE cold reboots (zero host MIDI / Ableton) restore mode + BOTH overlaps!
+    def reboot_standalone(stock_default_mode: int = 0, scale_ov: int = 3, chrom_ov: int = 3) -> None:
         nonlocal sb_ptr
         put(app + 0x10C, 0)
         execute(0x4D046, 0x4D066, receiver, 0, 0, 0)
         sb_ptr = word(ram + 0x7C0)
         assert u.mem_read(sb_ptr + 0x3C, 1) == b'\xff'
+        assert u.mem_read(sb_ptr + 0x3E, 2) == b'\xff\xff'
         put(app + 0x10C, ctrl)
-        force_boot_play_mode(stock_default_mode)
+        force_boot_play_mode(stock_default_mode, scale_ov, chrom_ov)
         u.mem_write(note_view + 0x128, b'\x00' * 4)
         u.reg_write(UC_ARM_REG_R4, note_view)
         u.reg_write(UC_ARM_REG_SB, note_settings)
@@ -1087,30 +1109,33 @@ def run_suite() -> None:
         u.reg_write(UC_ARM_REG_LR, BASE + 0x2A550 + 1)
         u.emu_start(BASE + 0x2A54C + 1, BASE + 0x2A550, count=5000)
 
-    # Boot with Chromatic saved -> stays Chromatic (even if initial bank differs)
-    reboot_standalone(stock_default_mode=1)
-    assert cur_play_mode() == 0
-    assert u.mem_read(sb_ptr + 0x3C, 1) == b'\x00'
-
-    # Toggle to Scale (1) -> standalone power-cycle -> firmware boots Chromatic then NAFFS restores Scale (1)!
-    tx_frames.clear()
-    execute(0x2E470, 0x6FFF0, ns_view, 7)  # 0 -> 1
-    assert cur_play_mode() == 1
-    reboot_standalone(stock_default_mode=0)
-    assert cur_play_mode() == 1
+    # Standalone cold reboot from stock defaults (0, 3, 3) -> restores Scale(1), ScaleOv=0 (1 row/oct), ChromOv=5!
+    reboot_standalone(stock_default_mode=0, scale_ov=3, chrom_ov=3)
+    assert cur_play_mode() == 1 and cur_scale_overlap() == 0 and cur_chrom_overlap() == 5
     assert u.mem_read(sb_ptr + 0x3C, 1) == b'\x01'
+    assert u.mem_read(sb_ptr + 0x3E, 2) == bytes([0, 5])
 
-    # Corrupt NAFFS records (bad checksum, bad magic, out-of-range mode=2) are ignored safely
+    # Verify NoteModePadView renders 1 row per octave in C Major using the restored Scale Overlap = 0
+    assert not send(protocol.encode_v1(0, (0, 2, 4, 5, 7, 9, 11)))
+    execute(0x2AEAC, 0x6FFF0, note_view)
+    notes_after_reboot = list(u.mem_read(note_view + 0x14, 64))
+    assert notes_after_reboot[56] == 36 and notes_after_reboot[48] == 48  # row 1 starts exactly 1 octave above row 0
+
+    # Corrupt NAFFS records (bad checksum, bad magic, wrong version, bad mode, invalid overlaps) are ignored
     for bad in (
-        bytes([0x53, 0x42, 0x01, 1, 0, 0, 0, 0x00]),     # bad checksum
-        bytes([0x58, 0x42, 0x01, 1, 0, 0, 0, 0xB5 ^ 1]), # bad magic
-        bytes([0x53, 0x42, 0x01, 2, 0, 0, 0, 0xB5 ^ 2]), # mode=2 invalid
-        bytes([0x53, 0x42, 0x01, 1]),                    # wrong length (4 != 8)
+        bytes([0x53, 0x42, 0x02, 1, 0, 5, 0, 0x00]),             # bad checksum
+        bytes([0x58, 0x42, 0x02, 1, 0, 5, 0, 0xB6 ^ 1 ^ 0 ^ 5]), # bad magic
+        bytes([0x53, 0x42, 0x01, 1, 0, 5, 0, 0xB6 ^ 1 ^ 0 ^ 5]), # old v1/bad version
+        bytes([0x53, 0x42, 0x02, 2, 0, 5, 0, 0xB6 ^ 2 ^ 0 ^ 5]), # mode=2 invalid
+        bytes([0x53, 0x42, 0x02, 1, 2, 5, 0, 0xB6 ^ 1 ^ 2 ^ 5]), # scale_overlap=2 invalid
+        bytes([0x53, 0x42, 0x02, 1, 0, 7, 0, 0xB6 ^ 1 ^ 0 ^ 7]), # chrom_overlap=7 invalid
+        bytes([0x53, 0x42, 0x02, 1]),                            # wrong length (4 != 8)
     ):
         naffs_store[(0x53, 0)] = bad
-        reboot_standalone(stock_default_mode=0)
-        assert cur_play_mode() == 0
+        reboot_standalone(stock_default_mode=0, scale_ov=3, chrom_ov=3)
+        assert cur_play_mode() == 0 and cur_scale_overlap() == 3 and cur_chrom_overlap() == 3
         assert u.mem_read(sb_ptr + 0x3C, 1) == b'\xff'
+        assert u.mem_read(sb_ptr + 0x3E, 2) == b'\xff\xff'
 
     # Restore clean state for Remote Script policy checks
     naffs_store.clear()

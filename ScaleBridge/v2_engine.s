@@ -33,7 +33,9 @@ sb_init:
     str r3, [r0, #0x58]
     str r3, [r0, #0x5c]
     movs r3, #0xff
-    strb.w r3, [r0, #0x3c]       @ persisted_play_mode = 0xFF (not loaded yet)
+    strb.w r3, [r0, #0x3c]       @ persisted_scale_mode = 0xFF (not loaded yet)
+    strb.w r3, [r0, #0x3e]       @ persisted_scale_overlap = 0xFF
+    strb.w r3, [r0, #0x3f]       @ persisted_chrom_overlap = 0xFF
     adr r3, sb_methods
     str r3, [r0, #8]
     adds r2, r0, #8
@@ -1017,11 +1019,25 @@ sb_tx_sysex_fn:
 @ ----------------------------------------------------------------------------
 @ Capture NoteSettings Model* during NoteModePadView::ctor (0x2a54c):
 @ Preserves r0..r11 (args for 0x52f6 at 0x2a55c) and executes `str.w sb, [r4, #0x128]`.
-@ Loads standalone persisted Chromatic/Scale state from NAFFS (type=0x53, index=0).
+@ Loads standalone persisted Chromatic/Scale & Overlap state from NAFFS (type=0x53, index=0).
 @ ----------------------------------------------------------------------------
+sb_valid_overlap:
+    cmp r0, #0
+    beq sb_vo_ok
+    cmp r0, #3
+    blo sb_vo_bad
+    cmp r0, #6
+    bhi sb_vo_bad
+sb_vo_ok:
+    movs r0, #1
+    bx lr
+sb_vo_bad:
+    movs r0, #0
+    bx lr
+
 sb_capture_note_settings:
     str.w sb, [r4, #0x128]
-    push {r0, r1, r2, r3, r4, r5, r6, lr}
+    push {r0, r1, r2, r3, r4, r5, r6, r7, r8, lr}
     sub sp, #8
     mov r4, sb                   @ r4 = note_settings*
     bl sb_get_sb
@@ -1035,7 +1051,7 @@ sb_capture_note_settings:
     blx r3
     cmp r0, #8
     bne sb_cns_done
-    @ Read 8-byte record into [sb + 0x50]
+    @ Read 8-byte v2 record into [sb + 0x50]
     adds r6, r5, #0x50
     movs r0, #8
     str r0, [sp]
@@ -1053,39 +1069,88 @@ sb_capture_note_settings:
     cmp r0, #0x42
     bne sb_cns_done
     ldrb r0, [r6, #2]
-    cmp r0, #1
+    cmp r0, #2
     bne sb_cns_done
-    ldrb r6, [r6, #3]
+    ldrb r7, [r6, #4]            @ r7 = scale_overlap
+    ldrb.w r8, [r6, #5]          @ r8 = chrom_overlap
+    ldrb r6, [r6, #3]            @ r6 = scale_mode
     cmp r6, #1
     bhi sb_cns_done
+    mov r0, r7
+    bl sb_valid_overlap
+    cbz r0, sb_cns_done
+    mov r0, r8
+    bl sb_valid_overlap
+    cbz r0, sb_cns_done
     adds r0, r5, #0x50
     ldrb r0, [r0, #7]
-    eor r1, r6, #0xb5
+    eor r1, r6, #0xb6
+    eors r1, r7
+    eor r1, r1, r8
     cmp r0, r1
     bne sb_cns_done
-    strb.w r6, [r5, #0x3c]       @ cache persisted_play_mode
+    strb.w r6, [r5, #0x3c]       @ cache persisted_scale_mode
+    strb.w r7, [r5, #0x3e]       @ cache persisted_scale_overlap
+    strb.w r8, [r5, #0x3f]       @ cache persisted_chrom_overlap
+    movs r0, #0
+    str r0, [sp, #4]             @ dirty = 0
     mov r0, r4
     movs r1, #1
     ldr r3, sb_tx_get_prop
     blx r3
     ldrb r0, [r0]
     cmp r0, r6
-    beq sb_cns_done
+    beq sb_cns_p2
     mov r0, r4
     movs r1, #1
     ldr r3, sb_ns_mutate_fn
     blx r3
     strb r6, [r0]
+    movs r0, #1
+    str r0, [sp, #4]
+sb_cns_p2:
+    mov r0, r4
+    movs r1, #2
+    ldr r3, sb_tx_get_prop
+    blx r3
+    ldrb r0, [r0]
+    cmp r0, r7
+    beq sb_cns_p3
+    mov r0, r4
+    movs r1, #2
+    ldr r3, sb_ns_mutate_fn
+    blx r3
+    strb r7, [r0]
+    movs r0, #1
+    str r0, [sp, #4]
+sb_cns_p3:
+    mov r0, r4
+    movs r1, #3
+    ldr r3, sb_tx_get_prop
+    blx r3
+    ldrb r0, [r0]
+    cmp r0, r8
+    beq sb_cns_notify
+    mov r0, r4
+    movs r1, #3
+    ldr r3, sb_ns_mutate_fn
+    blx r3
+    strb r8, [r0]
+    movs r0, #1
+    str r0, [sp, #4]
+sb_cns_notify:
+    ldr r0, [sp, #4]
+    cbz r0, sb_cns_done
     mov r0, r4
     ldr r3, sb_tx_notify_fn
     blx r3
 sb_cns_done:
     add sp, #8
-    pop {r0, r1, r2, r3, r4, r5, r6, pc}
+    pop {r0, r1, r2, r3, r4, r5, r6, r7, r8, pc}
 
 @ ----------------------------------------------------------------------------
 @ Manual NoteSettingsView::onPress notify wrapper (0x2e524):
-@ Calls stock Model::notify(0x08014267), persists Chromatic/Scale to NAFFS if changed,
+@ Calls stock Model::notify(0x08014267), persists Chromatic/Scale & Overlap to NAFFS if changed,
 @ and sends 8-byte LPS\x07 play mode.
 @ ----------------------------------------------------------------------------
 sb_note_settings_notify_tx:
@@ -1094,32 +1159,52 @@ sb_note_settings_notify_tx:
     ldr r3, sb_tx_notify_fn
     blx r3
     mov r0, r4
-    movs r1, #1
-    ldr r3, sb_tx_get_prop
-    blx r3
-    ldrb r0, [r0]
-    and r0, r0, #1
-    bl sb_persist_play_mode
+    bl sb_persist_note_settings
     mov r0, r4
     bl sb_tx_play_mode
     pop {r4, pc}
 
 @ ----------------------------------------------------------------------------
-@ sb_persist_play_mode(r0=scale_mode: 0|1):
-@   Deduplicates against [sb+0x3c] and enqueues an 8-byte write to NAFFS
-@   (type=0x53, index=0) via NaffsModule_EnqueueWrite(0x42e34) with cb=NULL.
+@ sb_persist_note_settings(r0=note_settings*):
+@   Deduplicates (scale_mode, scale_overlap, chrom_overlap) against [sb+0x3c/3e/3f]
+@   and enqueues an 8-byte v2 write to NAFFS (type=0x53, index=0) via 0x42e34 (cb=NULL).
 @ ----------------------------------------------------------------------------
-sb_persist_play_mode:
-    push {r4, r5, r6, lr}
+sb_persist_note_settings:
+    push {r4, r5, r6, r7, r8, lr}
     sub sp, #16
-    and r4, r0, #1
+    mov r4, r0
     bl sb_get_sb
     mov r5, r0
-    cbz r5, sb_ppm_done
-    ldrb.w r1, [r5, #0x3c]
-    cmp r1, r4
-    beq sb_ppm_done
-    strb.w r4, [r5, #0x3c]
+    cbz r5, sb_pns_done
+    mov r0, r4
+    movs r1, #1
+    ldr r3, sb_tx_get_prop
+    blx r3
+    ldrb r6, [r0]
+    and r6, r6, #1               @ r6 = scale_mode
+    mov r0, r4
+    movs r1, #2
+    ldr r3, sb_tx_get_prop
+    blx r3
+    ldrb r7, [r0]                @ r7 = scale_overlap
+    mov r0, r4
+    movs r1, #3
+    ldr r3, sb_tx_get_prop
+    blx r3
+    ldrb.w r8, [r0]              @ r8 = chrom_overlap
+    ldrb.w r0, [r5, #0x3c]
+    cmp r0, r6
+    bne sb_pns_write
+    ldrb.w r0, [r5, #0x3e]
+    cmp r0, r7
+    bne sb_pns_write
+    ldrb.w r0, [r5, #0x3f]
+    cmp r0, r8
+    beq sb_pns_done
+sb_pns_write:
+    strb.w r6, [r5, #0x3c]
+    strb.w r7, [r5, #0x3e]
+    strb.w r8, [r5, #0x3f]
     ldrb.w r2, [r5, #0x3d]
     eor r2, r2, #1
     and r2, r2, #1
@@ -1131,14 +1216,16 @@ sb_persist_play_mode:
     strb r1, [r2]
     movs r1, #0x42
     strb r1, [r2, #1]
-    movs r1, #1
+    movs r1, #2
     strb r1, [r2, #2]
-    strb r4, [r2, #3]
+    strb r6, [r2, #3]
+    strb r7, [r2, #4]
+    strb.w r8, [r2, #5]
     movs r1, #0
-    strb r1, [r2, #4]
-    strb r1, [r2, #5]
     strb r1, [r2, #6]
-    eor r3, r4, #0xb5
+    eor r3, r6, #0xb6
+    eors r3, r7
+    eor r3, r3, r8
     strb r3, [r2, #7]
     str r1, [sp]
     str r1, [sp, #4]
@@ -1147,9 +1234,9 @@ sb_persist_play_mode:
     movs r3, #8
     ldr r6, sb_naffs_write_fn
     blx r6
-sb_ppm_done:
+sb_pns_done:
     add sp, #16
-    pop {r4, r5, r6, pc}
+    pop {r4, r5, r6, r7, r8, pc}
 
 .align 2
 sb_naffs_size_fn:
