@@ -1017,10 +1017,10 @@ sb_tx_sysex_fn:
     .word 0x08065607
 
 @ ----------------------------------------------------------------------------
-@ Capture & Restore NoteSettings Model* at NoteSettingsModel::ctor site (0x4d8e0):
-@ Runs during App::ctor AFTER NaffsModule/NaffsThread init and BEFORE any view
-@ observes note_settings (observer_count == 0), leaving NoteModePadView::ctor untouched.
-@ Signature: note_settings* sb_init_note_settings(void* mem, uint32_t props=4)
+@ Capture & Restore NoteSettings Model* at ProjectController::ctor (0x48858):
+@ Replaces `bl 0x08014266` right after 0x48818..0x48852 loads Project 1 defaults
+@ (0xB669..0xB66B) into props 1..3. Leaves 0x4d8e0 & 0x2a54c 100% stock untouched.
+@ Signature: void sb_boot_restore_note_settings(Model* note_settings)
 @ ----------------------------------------------------------------------------
 sb_valid_overlap:
     cmp r0, #0
@@ -1036,16 +1036,14 @@ sb_vo_bad:
     movs r0, #0
     bx lr
 
-sb_init_note_settings:
+sb_boot_restore_note_settings:
     push {r4, r5, r6, r7, r8, lr}
     sub sp, #8
-    ldr r3, sb_ns_ctor_fn
-    blx r3
     mov r4, r0                   @ r4 = note_settings*
-    cbz r4, sb_ins_done
+    cbz r4, sb_brns_done
     bl sb_get_sb
     mov r5, r0
-    cbz r5, sb_ins_done
+    cbz r5, sb_brns_notify
     str r4, [r5, #0x38]
     @ Check NAFFS record size (type=0x53, index=0)
     movs r0, #0x53
@@ -1053,7 +1051,7 @@ sb_init_note_settings:
     ldr r3, sb_naffs_size_fn
     blx r3
     cmp r0, #8
-    bne sb_ins_done
+    bne sb_brns_notify
     @ Read 8-byte v2 record into [sb + 0x50]
     adds r6, r5, #0x50
     movs r0, #8
@@ -1064,91 +1062,58 @@ sb_init_note_settings:
     mov r3, r6
     ldr.w ip, sb_naffs_read_fn
     blx ip
-    cbnz r0, sb_ins_done
+    cbnz r0, sb_brns_notify
     ldrb r0, [r6]
     cmp r0, #0x53
-    bne sb_ins_done
+    bne sb_brns_notify
     ldrb r0, [r6, #1]
     cmp r0, #0x42
-    bne sb_ins_done
+    bne sb_brns_notify
     ldrb r0, [r6, #2]
     cmp r0, #2
-    bne sb_ins_done
+    bne sb_brns_notify
     ldrb r7, [r6, #4]            @ r7 = scale_overlap
     ldrb.w r8, [r6, #5]          @ r8 = chrom_overlap
     ldrb r6, [r6, #3]            @ r6 = scale_mode
     cmp r6, #1
-    bhi sb_ins_done
+    bhi sb_brns_notify
     mov r0, r7
     bl sb_valid_overlap
-    cbz r0, sb_ins_done
+    cbz r0, sb_brns_notify
     mov r0, r8
     bl sb_valid_overlap
-    cbz r0, sb_ins_done
+    cbz r0, sb_brns_notify
     adds r0, r5, #0x50
     ldrb r0, [r0, #7]
     eor r1, r6, #0xb6
     eors r1, r7
     eor r1, r1, r8
     cmp r0, r1
-    bne sb_ins_done
+    bne sb_brns_notify
     strb.w r6, [r5, #0x3c]       @ cache persisted_scale_mode
     strb.w r7, [r5, #0x3e]       @ cache persisted_scale_overlap
     strb.w r8, [r5, #0x3f]       @ cache persisted_chrom_overlap
-    movs r0, #0
-    str r0, [sp, #4]             @ dirty = 0
-    mov r0, r4
-    movs r1, #1
-    ldr r3, sb_tx_get_prop
-    blx r3
-    ldrb r0, [r0]
-    cmp r0, r6
-    beq sb_ins_p2
+    @ Mutate props 1..3 in staging bank before Model::notify commits to active bank
     mov r0, r4
     movs r1, #1
     ldr r3, sb_ns_mutate_fn
     blx r3
     strb r6, [r0]
-    movs r0, #1
-    str r0, [sp, #4]
-sb_ins_p2:
-    mov r0, r4
-    movs r1, #2
-    ldr r3, sb_tx_get_prop
-    blx r3
-    ldrb r0, [r0]
-    cmp r0, r7
-    beq sb_ins_p3
     mov r0, r4
     movs r1, #2
     ldr r3, sb_ns_mutate_fn
     blx r3
     strb r7, [r0]
-    movs r0, #1
-    str r0, [sp, #4]
-sb_ins_p3:
-    mov r0, r4
-    movs r1, #3
-    ldr r3, sb_tx_get_prop
-    blx r3
-    ldrb r0, [r0]
-    cmp r0, r8
-    beq sb_ins_notify
     mov r0, r4
     movs r1, #3
     ldr r3, sb_ns_mutate_fn
     blx r3
-    strb r8, [r0]
-    movs r0, #1
-    str r0, [sp, #4]
-sb_ins_notify:
-    ldr r0, [sp, #4]
-    cbz r0, sb_ins_done
+    strb.w r8, [r0]
+sb_brns_notify:
     mov r0, r4
     ldr r3, sb_tx_notify_fn
     blx r3
-sb_ins_done:
-    mov r0, r4
+sb_brns_done:
     add sp, #8
     pop {r4, r5, r6, r7, r8, pc}
 
@@ -1243,8 +1208,6 @@ sb_pns_done:
     pop {r4, r5, r6, r7, r8, pc}
 
 .align 2
-sb_ns_ctor_fn:
-    .word 0x0804d169
 sb_naffs_size_fn:
     .word 0x0805280f
 sb_naffs_read_fn:

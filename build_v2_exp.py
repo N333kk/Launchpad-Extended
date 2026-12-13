@@ -85,7 +85,7 @@ def assemble_v2(start_offset: int) -> tuple[bytes, dict[str, int]]:
         'sb_note_color_packed', 'sb_write_led_packed', 'sb_note_release_color',
         'sb_pa_idle_color', 'sb_pa_apply_led',
         'sb_tx_state', 'sb_manual_notify_tx',
-        'sb_init_note_settings', 'sb_note_settings_notify_tx', 'sb_tx_play_mode',
+        'sb_boot_restore_note_settings', 'sb_note_settings_notify_tx', 'sb_tx_play_mode',
         'sb_persist_note_settings',
     ]
     probe_src = '\n'.join(cleaned_lines + ['.align 2'] + [f'.word {name}' for name in export_names])
@@ -268,9 +268,9 @@ def build(out_path: Path | None = None) -> tuple[Path, bytes, dict[str, int]]:
     assert image[0x2E040:0x2E044] == asm_at('b.w 0x08014266', 0x2E040)
     patch(0x2E040, f"b.w 0x{BASE + offs['sb_manual_notify_tx']:08x}", 4)
 
-    # 11. NoteSettings play mode & overlap boot restore (at NoteSettingsModel::ctor 0x4D8E0) + manual report hook
-    assert image[0x4D8E0:0x4D8E4] == asm_at('bl 0x0804d168', 0x4D8E0)
-    patch(0x4D8E0, branch_to(0x4D8E0, offs['sb_init_note_settings']), 4)
+    # 11. NoteSettings play mode & overlap boot restore (at ProjectController::ctor 0x48858) + manual report hook
+    assert image[0x48858:0x4885C] == asm_at('bl 0x08014266', 0x48858)
+    patch(0x48858, branch_to(0x48858, offs['sb_boot_restore_note_settings']), 4)
     assert image[0x2E524:0x2E528] == asm_at('b.w 0x08014266', 0x2E524)
     patch(0x2E524, f"b.w 0x{BASE + offs['sb_note_settings_notify_tx']:08x}", 4)
 

@@ -244,19 +244,33 @@ def run_suite() -> None:
             assert send(pkt_d_maj, src)
     assert not send(pkt_d_maj)
 
-    # Assert NoteModePadView::ctor (0x2a54c) is 100% stock untouched
+    # Assert BOTH NoteModePadView::ctor (0x2a54c) and NoteSettingsModel::ctor site (0x4d8e0) are 100% stock untouched
     assert v2_bin[0x2A54C:0x2A550] == stock_bin[0x2A54C:0x2A550]
+    assert v2_bin[0x4D8E0:0x4D8E4] == stock_bin[0x4D8E0:0x4D8E4]
 
-    # Set up views pointing to real scale_model using genuine NoteSettingsModel::ctor (0x4d8e0 -> sb_init_note_settings)
+    # Genuine boot sequence: NoteSettingsModel::ctor (0x4d8e0) followed by ProjectController::ctor initial load (0x48818..0x4885C)
+    proj_ctrl = ram + 0x17000
+    proj_ram = ram + 0x32000
+    put(proj_ctrl + 0x10, proj_ram)
+    put(proj_ctrl + 0xA4, note_settings)
+    u.mem_write(proj_ram + 0xB669, bytes([0, 3, 3]))  # stock Project 1 defaults: Chromatic=0, ScaleOv=3, ChromOv=3
+
+    def run_boot_proj_load() -> None:
+        u.reg_write(UC_ARM_REG_R6, proj_ctrl)
+        u.reg_write(UC_ARM_REG_SP, stack)
+        u.reg_write(UC_ARM_REG_LR, BASE + 0x6FFF1)
+        u.emu_start(BASE + 0x48818 + 1, BASE + 0x4885C, count=50000)
+
     put(note_led_holder, note_leds)
     u.mem_write(note_settings, b'\x00' * 0x20)
     assert execute(0x4D8E0, 0x4D8E4, note_settings, 4) == note_settings
+    run_boot_proj_load()
     assert word(sb_ptr + 0x38) == note_settings
     assert word(note_settings + 8) == 0
     assert u.mem_read(sb_ptr + 0x3C, 4) == b'\xff\x00\xff\xff'
-    assert u.mem_read(execute(0x437E, 0x6FFF0, note_settings, 1), 1)[0] == 0  # stock Chromatic
-    assert u.mem_read(execute(0x437E, 0x6FFF0, note_settings, 2), 1)[0] == 3  # stock Scale Overlap
-    assert u.mem_read(execute(0x437E, 0x6FFF0, note_settings, 3), 1)[0] == 3  # stock Chrom Overlap
+    assert u.mem_read(execute(0x437E, 0x6FFF0, note_settings, 1), 1)[0] == 0  # Project 1 Chromatic
+    assert u.mem_read(execute(0x437E, 0x6FFF0, note_settings, 2), 1)[0] == 3  # Project 1 Scale Overlap
+    assert u.mem_read(execute(0x437E, 0x6FFF0, note_settings, 3), 1)[0] == 3  # Project 1 Chrom Overlap
     note_settings_vals = word(note_settings + 0xC)
     # octave=-1 (base C=36), scale_mode=1 (Scale), scale_overlap=0 (1 row per octave), chrom_overlap=3
     u.mem_write(note_settings_vals, pack('<8I', 0xFF, 1, 0, 3, 0xFF, 1, 0, 3))
@@ -1075,7 +1089,7 @@ def run_suite() -> None:
     assert len(naffs_writes) == 5
     assert naffs_writes[-1][3] == bytes([0x53, 0x42, 0x02, 1, 0, 5, 0, 0xB6 ^ 1 ^ 0 ^ 5])
 
-    # 8d. Simulated STANDALONE cold reboots (zero host MIDI / Ableton) using genuine 0x4d8e0 restore mode + BOTH overlaps!
+    # 8d. Simulated STANDALONE cold reboots: 0x4d8e0 ctor -> 0x48818..0x48858 Project 1 load (0,3,3) -> 0x48858 NAFFS override!
     saved_heap_ns = heap
 
     def reboot_standalone() -> None:
@@ -1089,6 +1103,8 @@ def run_suite() -> None:
         put(app + 0x10C, ctrl)
         u.mem_write(note_settings, b'\x00' * 0x20)
         assert execute(0x4D8E0, 0x4D8E4, note_settings, 4) == note_settings
+        u.mem_write(proj_ram + 0xB669, bytes([0, 3, 3]))  # Project 1 attempts to force Chromatic=0, Ov=3,3
+        run_boot_proj_load()
         assert word(sb_ptr + 0x38) == note_settings
         assert word(note_settings + 8) == 0
         note_settings_vals = word(note_settings + 0xC)
@@ -1462,12 +1478,19 @@ def test_real_naffs_nor_flash(v2_bin: bytes, offs: dict[str, int]) -> None:
         assert rc == 0, f'naffs_write ({ftype},{fidx}) failed: {rc}'
         call(0x0BC66, fd)
 
+    proj_ctrl = ram + 0x17000
+    proj_ram = ram + 0x32000
+
     def boot_app_and_note_settings() -> tuple[int, int, int]:
         nonlocal heap
         heap = ram + 0x9000
         u.mem_write(app, b'\x00' * 0x200)
         u.mem_write(ns_obj, b'\x00' * 0x40)
-        # Call 0x4d046..0x4d066 (sb_init) + 0x4d8e0..0x4d8e4 (sb_init_note_settings)
+        u.mem_write(proj_ctrl, b'\x00' * 0xC0)
+        u.mem_write(proj_ctrl + 0x10, pack('<I', proj_ram))
+        u.mem_write(proj_ctrl + 0xA4, pack('<I', ns_obj))
+        u.mem_write(proj_ram + 0xB669, bytes([0, 3, 3]))  # Project 1 attempts to overwrite props 1..3 with (0, 3, 3)
+        # Full genuine sequence: 0x4d046 sb_init -> 0x4d8e0 NoteSettingsModel::ctor -> 0x48818..0x4885c Project load + NAFFS override
         u.reg_write(UC_ARM_REG_R0, receiver)
         u.reg_write(UC_ARM_REG_R1, 0)
         u.reg_write(UC_ARM_REG_R2, 0)
@@ -1482,6 +1505,10 @@ def test_real_naffs_nor_flash(v2_bin: bytes, offs: dict[str, int]) -> None:
         u.reg_write(UC_ARM_REG_LR, BASE + 0x4D8E5)
         u.emu_start(BASE + 0x4D8E0 + 1, BASE + 0x4D8E4, count=200000)
         assert u.reg_read(UC_ARM_REG_R0) == ns_obj
+        u.reg_write(UC_ARM_REG_R6, proj_ctrl)
+        u.reg_write(UC_ARM_REG_SP, stack)
+        u.reg_write(UC_ARM_REG_LR, BASE + 0x6FFF1)
+        u.emu_start(BASE + 0x48818 + 1, BASE + 0x4885C, count=200000)
         u.mem_write(ns_view + 0xC, pack('<I', ns_obj))
         return tuple(u.mem_read(call(0x437E, ns_obj, p), 1)[0] for p in (1, 2, 3))
 
