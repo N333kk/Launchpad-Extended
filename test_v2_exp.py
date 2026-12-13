@@ -25,9 +25,14 @@ from unicorn.arm_const import (
     UC_ARM_REG_PC,
     UC_ARM_REG_R0,
     UC_ARM_REG_R1,
+    UC_ARM_REG_R2,
+    UC_ARM_REG_R3,
+    UC_ARM_REG_R4,
+    UC_ARM_REG_R5,
+    UC_ARM_REG_R6,
+    UC_ARM_REG_R7,
     UC_ARM_REG_SB,
     UC_ARM_REG_SP,
-    UC_ARM_REG_R4,
 )
 
 from build_v2_exp import BASE, STOCK_SYX, build, decode_syx, load_corefw_tools
@@ -143,6 +148,54 @@ def run_suite() -> None:
 
     u.hook_add(UC_HOOK_CODE, on_sysex_tx, begin=BASE + 0x55606, end=BASE + 0x55606)
 
+    # Simulated NAFFS flash filesystem hooks:
+    # - 0x4280e: App_Naffs_GetFileSizeSync(type, index) -> size
+    # - 0x427a0: App_Naffs_ReadSync(type, index, offset, dst_buf, [sp+0]=len) -> 0 on success
+    # - 0x42e34: NaffsModule_EnqueueWrite(type, index, src_buf, len, [sp+0]=append, [sp+4]=cb, [sp+8]=ctx) -> 0
+    naffs_store: dict[tuple[int, int], bytes] = {}
+    naffs_writes: list[tuple[int, int, int, bytes, int, int, int]] = []
+
+    def on_naffs_size(cpu, pc, size, user):
+        ftype = cpu.reg_read(UC_ARM_REG_R0) & 0xFF
+        fidx = cpu.reg_read(UC_ARM_REG_R1) & 0xFFFF
+        cpu.reg_write(UC_ARM_REG_R0, len(naffs_store.get((ftype, fidx), b'')))
+        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+    def on_naffs_read(cpu, pc, size, user):
+        ftype = cpu.reg_read(UC_ARM_REG_R0) & 0xFF
+        fidx = cpu.reg_read(UC_ARM_REG_R1) & 0xFFFF
+        offset = cpu.reg_read(UC_ARM_REG_R2)
+        dst = cpu.reg_read(UC_ARM_REG_R3)
+        sp = cpu.reg_read(UC_ARM_REG_SP)
+        length = unpack('<I', u.mem_read(sp, 4))[0]
+        blob = naffs_store.get((ftype, fidx))
+        if blob is None or offset + length > len(blob):
+            cpu.reg_write(UC_ARM_REG_R0, 1)
+        else:
+            u.mem_write(dst, blob[offset:offset + length])
+            cpu.reg_write(UC_ARM_REG_R0, 0)
+        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+    def on_naffs_write(cpu, pc, size, user):
+        ftype = cpu.reg_read(UC_ARM_REG_R0) & 0xFF
+        fidx = cpu.reg_read(UC_ARM_REG_R1) & 0xFFFF
+        src = cpu.reg_read(UC_ARM_REG_R2)
+        length = cpu.reg_read(UC_ARM_REG_R3)
+        sp = cpu.reg_read(UC_ARM_REG_SP)
+        append, cb, ctx = unpack('<III', u.mem_read(sp, 12))
+        data = bytes(u.mem_read(src, length))
+        naffs_writes.append((ftype, fidx, src, data, append, cb, ctx))
+        if append == 0:
+            naffs_store[(ftype, fidx)] = data
+        else:
+            naffs_store[(ftype, fidx)] = naffs_store.get((ftype, fidx), b'') + data
+        cpu.reg_write(UC_ARM_REG_R0, 0)
+        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+    u.hook_add(UC_HOOK_CODE, on_naffs_size, begin=BASE + 0x4280E, end=BASE + 0x4280E)
+    u.hook_add(UC_HOOK_CODE, on_naffs_read, begin=BASE + 0x427A0, end=BASE + 0x427A0)
+    u.hook_add(UC_HOOK_CODE, on_naffs_write, begin=BASE + 0x42E34, end=BASE + 0x42E34)
+
     def execute(addr: int, end: int, *args: int) -> int:
         for i, val in enumerate(args):
             u.reg_write(UC_ARM_REG_R0 + i, val)
@@ -170,7 +223,7 @@ def run_suite() -> None:
     sb_ptr = word(ram + 0x7C0)
     assert sb_ptr == word(app + 0x28) and sb_ptr != 0
     assert word(app + 0x10C) == 0
-    assert u.mem_read(sb_ptr + 0x14, 60) == b'\x00' * 60
+    assert u.mem_read(sb_ptr + 0x14, 76) == (b'\x00' * 40) + b'\xff' + (b'\x00' * 35)
     u.mem_write(ram + 0xE940, b'\x01')
 
     pkt_d_maj = protocol.encode_v1(2, (0, 2, 4, 5, 7, 9, 11))
@@ -200,14 +253,28 @@ def run_suite() -> None:
     put(note_view + 0x12C, scale_model)
 
     # Simulate NoteModePadView::ctor capture hook (0x2a54c -> sb_capture_note_settings) as happens at boot
+    # Verify all caller/callee-saved registers r0..r6 stay intact across 0x2a54c -> 0x2a55c (`bl #0x52f6`).
     u.mem_write(note_view + 0x128, b'\x00' * 4)
+    u.reg_write(UC_ARM_REG_R0, 0x11111111)
+    u.reg_write(UC_ARM_REG_R1, 0x22222222)
+    u.reg_write(UC_ARM_REG_R2, 0x33333333)
+    u.reg_write(UC_ARM_REG_R3, 0x44444444)
     u.reg_write(UC_ARM_REG_R4, note_view)
+    u.reg_write(UC_ARM_REG_R5, 0x55555555)
+    u.reg_write(UC_ARM_REG_R6, 0x66666666)
     u.reg_write(UC_ARM_REG_SB, note_settings)
     u.reg_write(UC_ARM_REG_SP, stack)
     u.reg_write(UC_ARM_REG_LR, BASE + 0x2A550 + 1)
-    u.emu_start(BASE + 0x2A54C + 1, BASE + 0x2A550, count=2000)
+    u.emu_start(BASE + 0x2A54C + 1, BASE + 0x2A550, count=5000)
+    assert u.reg_read(UC_ARM_REG_R0) == 0x11111111
+    assert u.reg_read(UC_ARM_REG_R1) == 0x22222222
+    assert u.reg_read(UC_ARM_REG_R2) == 0x33333333
+    assert u.reg_read(UC_ARM_REG_R3) == 0x44444444
+    assert u.reg_read(UC_ARM_REG_R5) == 0x55555555
+    assert u.reg_read(UC_ARM_REG_R6) == 0x66666666
     assert word(note_view + 0x128) == note_settings
     assert word(sb_ptr + 0x38) == note_settings
+    assert u.mem_read(sb_ptr + 0x3C, 1) == b'\xff'
 
     put(chord_ctrl + 4, scale_model)
     put(chord_ctrl + 8, chord_notify)
@@ -510,7 +577,6 @@ def run_suite() -> None:
         u.mem_write(perf_leds, b'\x00' * (224 * 3))
         # Drive the full-grid PerformancePadView redraw loop at 0x0386..0x03da with r4=0, r6=perf_view
         u.reg_write(UC_ARM_REG_R4, 0)
-        from unicorn.arm_const import UC_ARM_REG_R6
         u.reg_write(UC_ARM_REG_R6, perf_view)
         u.reg_write(UC_ARM_REG_SP, stack)
         u.reg_write(UC_ARM_REG_LR, BASE + 0x6FFF1)
@@ -578,7 +644,6 @@ def run_suite() -> None:
     u.mem_write(pa_vals + 0x90, b'\x02')
     # Single-pad caller 0x032d0..0x0331c writes packed color into perf_leds[pad] (+ dup if present)
     u.mem_write(perf_leds, b'\x00' * (224 * 3))
-    from unicorn.arm_const import UC_ARM_REG_R5, UC_ARM_REG_R7
     u.reg_write(UC_ARM_REG_R5, perf_view)
     u.reg_write(UC_ARM_REG_R7, test_pad)
     u.reg_write(UC_ARM_REG_SP, stack)
@@ -698,14 +763,13 @@ def run_suite() -> None:
     surface = rs_mod.create_instance(None)
     assert surface.COLOR_MODE == protocol.COLOR_TRACK
     surface.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
-    surface.update_display()  # tick 1 -> sends LPS\x03 track color + LPS\x06 play mode (default Scale)
+    surface.update_display()  # tick 1 -> sends LPS\x03 track color only (default PLAY_MODE_NATIVE lets Launchpad keep NAFFS state)
     assert surface.tx[0] == protocol.encode_track_palette(0x1A6BFF)
-    assert surface.tx[1] == protocol.encode_play_mode(1)
-    assert len(surface.tx) == 2
-    surface.update_display()  # tick 2 -> stable scale TX (LPS\x01 C Major), no duplicate palette/play_mode TX
-    assert len(surface.tx) == 3 and surface.tx[2] == protocol.encode_v1(0, (0, 2, 4, 5, 7, 9, 11))
+    assert len(surface.tx) == 1
+    surface.update_display()  # tick 2 -> stable scale TX (LPS\x01 C Major), no duplicate palette TX
+    assert len(surface.tx) == 2 and surface.tx[1] == protocol.encode_v1(0, (0, 2, 4, 5, 7, 9, 11))
     surface.update_display()  # tick 3 -> no duplicate TX
-    assert len(surface.tx) == 3
+    assert len(surface.tx) == 2
 
     # Changing selected_track.color updates LPS\x03 immediately across Red/Yellow/Green/Pink/White/Dark Grey
     track_samples = (0xFF3636, 0xFFF034, 0x1AFF2F, 0xFF3F8F, 0xFFFFFF, 0x3C3C3C)
@@ -936,15 +1000,15 @@ def run_suite() -> None:
     rs_lock.song.root_note = 4
     rs_lock.update_display()
     rs_lock.update_display()
-    # Only palette + one-shot boot play_mode sent, zero scale packets or queries
-    assert all(p[5] in (3, 6) for p in rs_lock.tx)
+    # Only palette sent (default PLAY_MODE_NATIVE), zero scale packets or queries
+    assert all(p[5] == 3 for p in rs_lock.tx)
     rs_lock.receive_midi(tx_frames[0][1])
     assert rs_lock.song.root_note == 4
 
     print('OK: Bidirectional firmware TX (LPS\\x04/LPS\\x05), closed-loop ROLI sync & mode locks verified')
 
     # ------------------------------------------------------------------
-    # 8. Boot/Reconnect Chromatic/Scale Play-Mode Memory (LPS\x06 / LPS\x07)
+    # 8. Boot/Reconnect & On-Device NAFFS Chromatic/Scale Play-Mode Memory
     # ------------------------------------------------------------------
     # 8a. Firmware capture hook at 0x2a54c already captured note_settings during boot setup above
     assert word(sb_ptr + 0x38) == note_settings
@@ -956,44 +1020,116 @@ def run_suite() -> None:
         put(note_settings, 4, 0, 0, note_settings_vals, 0)
         u.mem_write(note_settings_vals, pack('<8I', 0xFF, val, 0, 3, 0xFF, val, 0, 3))
 
-    # 8b. Host LPS\x06 sets Chromatic (0) / Scale (1) cleanly with zero hardware echo TX
+    # 8b. Host LPS\x06 sets Chromatic (0) / Scale (1) cleanly in RAM with ZERO NAFFS writes or LPS\x07 echo
     force_boot_play_mode(0)  # simulated Chromatic boot default
     tx_frames.clear()
+    naffs_writes.clear()
     assert not send(protocol.encode_play_mode(1))
     assert cur_play_mode() == 1
     assert word(note_settings + 8) == 0
     assert tx_frames == []
+    assert naffs_writes == []
     assert not send(protocol.encode_play_mode(0))
     assert cur_play_mode() == 0
     assert tx_frames == []
+    assert naffs_writes == []
     assert send(bytes([240, 125, 76, 80, 83, 6, 2, 247]))  # invalid mode=2 rejected
     assert send(bytes([240, 125, 76, 80, 83, 6, 247]))     # invalid len=7 rejected
 
-    # 8c. Manual NoteSettingsView::onPress toggle (pad 7) flips property[1] and emits 8-byte LPS\x07
+    # 8c. Manual NoteSettingsView::onPress toggle (pad 7) flips property[1], writes NAFFS, & emits LPS\x07
     ns_view = ram + 0x16000
     put(ns_view + 0xC, note_settings)
+    naffs_store.clear()
+    naffs_writes.clear()
     tx_frames.clear()
     execute(0x2E470, 0x6FFF0, ns_view, 7)  # 0 -> 1
     assert cur_play_mode() == 1
     assert word(note_settings + 8) == 0
     assert len(tx_frames) == 1 and tx_frames[0][0] == 0x10 and protocol.decode_play_mode(tx_frames[0][1]) == 1
+    assert len(naffs_writes) == 1
+    w1_type, w1_idx, w1_src, w1_data, w1_app, w1_cb, w1_ctx = naffs_writes[0]
+    assert (w1_type, w1_idx, w1_app, w1_cb, w1_ctx) == (0x53, 0, 0, 0, 0)
+    assert w1_src in (sb_ptr + 0x50, sb_ptr + 0x58)
+    assert w1_data == bytes([0x53, 0x42, 0x01, 1, 0, 0, 0, 0xB5 ^ 1])
+    assert u.mem_read(sb_ptr + 0x3C, 1) == b'\x01'
+
+    # Pressing Overlap pad (pad 0) changes overlap, NOT scale_mode -> ZERO extra NAFFS writes (flash wear protection)
+    execute(0x2E470, 0x6FFF0, ns_view, 0)
+    assert cur_play_mode() == 1
+    assert len(naffs_writes) == 1
+
+    # Manual 1 -> 0 toggle uses alternate ping-pong buffer & writes Chromatic (0)
     tx_frames.clear()
     execute(0x2E470, 0x6FFF0, ns_view, 7)  # 1 -> 0
     assert cur_play_mode() == 0
     assert len(tx_frames) == 1 and protocol.decode_play_mode(tx_frames[0][1]) == 0
+    assert len(naffs_writes) == 2
+    w2_type, w2_idx, w2_src, w2_data, w2_app, w2_cb, w2_ctx = naffs_writes[1]
+    assert (w2_type, w2_idx, w2_app, w2_cb, w2_ctx) == (0x53, 0, 0, 0, 0)
+    assert w2_src in (sb_ptr + 0x50, sb_ptr + 0x58) and w2_src != w1_src
+    assert w2_data == bytes([0x53, 0x42, 0x01, 0, 0, 0, 0, 0xB5 ^ 0])
+    assert u.mem_read(sb_ptr + 0x3C, 1) == b'\x00'
 
-    # 8d. Remote Script all 4 PLAY_MODE policies + persistent prefs.json across fresh instances
+    # 8d. Simulated STANDALONE cold reboots (zero host MIDI / Ableton) restore NAFFS mode automatically
+    def reboot_standalone(stock_default_mode: int = 0) -> None:
+        # Simulate fresh power-on SRAM init via 0x4d046..0x4d066 (calls sb_init) + NoteModePadView::ctor
+        nonlocal sb_ptr
+        put(app + 0x10C, 0)
+        execute(0x4D046, 0x4D066, receiver, 0, 0, 0)
+        sb_ptr = word(ram + 0x7C0)
+        assert u.mem_read(sb_ptr + 0x3C, 1) == b'\xff'
+        put(app + 0x10C, ctrl)
+        force_boot_play_mode(stock_default_mode)
+        u.mem_write(note_view + 0x128, b'\x00' * 4)
+        u.reg_write(UC_ARM_REG_R4, note_view)
+        u.reg_write(UC_ARM_REG_SB, note_settings)
+        u.reg_write(UC_ARM_REG_SP, stack)
+        u.reg_write(UC_ARM_REG_LR, BASE + 0x2A550 + 1)
+        u.emu_start(BASE + 0x2A54C + 1, BASE + 0x2A550, count=5000)
+
+    # Boot with Chromatic saved -> stays Chromatic (even if initial bank differs)
+    reboot_standalone(stock_default_mode=1)
+    assert cur_play_mode() == 0
+    assert u.mem_read(sb_ptr + 0x3C, 1) == b'\x00'
+
+    # Toggle to Scale (1) -> standalone power-cycle -> firmware boots Chromatic then NAFFS restores Scale (1)!
+    tx_frames.clear()
+    execute(0x2E470, 0x6FFF0, ns_view, 7)  # 0 -> 1
+    assert cur_play_mode() == 1
+    reboot_standalone(stock_default_mode=0)
+    assert cur_play_mode() == 1
+    assert u.mem_read(sb_ptr + 0x3C, 1) == b'\x01'
+
+    # Corrupt NAFFS records (bad checksum, bad magic, out-of-range mode=2) are ignored safely
+    for bad in (
+        bytes([0x53, 0x42, 0x01, 1, 0, 0, 0, 0x00]),     # bad checksum
+        bytes([0x58, 0x42, 0x01, 1, 0, 0, 0, 0xB5 ^ 1]), # bad magic
+        bytes([0x53, 0x42, 0x01, 2, 0, 0, 0, 0xB5 ^ 2]), # mode=2 invalid
+        bytes([0x53, 0x42, 0x01, 1]),                    # wrong length (4 != 8)
+    ):
+        naffs_store[(0x53, 0)] = bad
+        reboot_standalone(stock_default_mode=0)
+        assert cur_play_mode() == 0
+        assert u.mem_read(sb_ptr + 0x3C, 1) == b'\xff'
+
+    # Restore clean state for Remote Script policy checks
+    naffs_store.clear()
+    force_boot_play_mode(0)
+
+    # 8e. Remote Script all 4 PLAY_MODE policies + persistent prefs.json across fresh instances
     prefs_file = Path(prefs_tmp.name) / 'play_mode_prefs.json'
 
     def new_pm_surface(play_mode):
         inst = rs_mod.create_instance(None)
-        inst.PLAY_MODE = play_mode
+        if play_mode is not None:
+            inst.PLAY_MODE = play_mode
         inst.PREFS_PATH = prefs_file
         inst.song = _ClosedLoopSong()
         return inst
 
-    # Native: sends zero LPS\x06 on connect
-    pm_nat = new_pm_surface(protocol.PLAY_MODE_NATIVE)
+    # Default (PLAY_MODE_NATIVE): sends zero LPS\x06 on connect so on-device NAFFS wins
+    pm_nat = new_pm_surface(None)
+    assert pm_nat.PLAY_MODE == protocol.PLAY_MODE_NATIVE
     pm_nat.on_identified(b'\xF0\x7E\x7F\x06\x02\xF7')
     pm_nat.update_display()
     pm_nat.update_display()

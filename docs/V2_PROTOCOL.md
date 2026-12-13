@@ -2,7 +2,7 @@
 
 This document specifies the experimental V2 extensions implemented on the `exp/full-live-scales` branch (`ScaleBridge/v2_engine.s`, `build_v2_exp.py`, and `LPP3_NativeLab/protocol.py`).
 
-> **Verification status:** Verified offline in Unicorn ARM Thumb emulation across 192 RC1 pairs, all 420 Ableton Live 13 scale×root pairs (`35 × 12`), all 4 color modes across Note Mode and Sequencer Play Area, `LPS\x04`/`LPS\x05` bidirectional device reporting, closed-loop `Launchpad <-> LPP3_NativeLab -> simulated ROLI` playback, and `LPS\x06`/`LPS\x07` boot/reconnect Chromatic/Scale play-mode memory. Pending user confirmation for reflashing V2 and physical testing.
+> **Verification status:** Verified offline in Unicorn ARM Thumb emulation across 192 RC1 pairs, all 420 Ableton Live 13 scale×root pairs (`35 × 12`), all 4 color modes across Note Mode and Sequencer Play Area, `LPS\x04`/`LPS\x05` bidirectional device reporting, closed-loop `Launchpad <-> LPP3_NativeLab -> simulated ROLI` playback, and on-device NAFFS non-volatile Chromatic/Scale persistence + `LPS\x06`/`LPS\x07` play-mode memory. Pending user confirmation for reflashing V2 and physical testing.
 
 ## 1. SysEx Protocol (`Port 3`, Manufacturer `0x7D`, Signature `'L' 'P' 'S'`)
 
@@ -83,11 +83,12 @@ F0 7D 4C 50 53 07 <scale_mode: 0 | 1> F7
 ```
 
 - Emitted over Port 3 (`0x10`) when the user manually toggles Chromatic / Scale in `NoteSettingsView` (`0x2e524`).
-- `LPP3_NativeLab` persists `last_scale_mode` in `%APPDATA%\ScaleBridge-Native\prefs.json` and supports 4 `PLAY_MODE` policies (`PLAY_MODE_REMEMBER_LAST` default, `PLAY_MODE_ALWAYS_SCALE`, `PLAY_MODE_ALWAYS_CHROMATIC`, `PLAY_MODE_NATIVE`).
+- The firmware directly persists manual Chromatic / Scale changes in the Launchpad's external SPI flash filesystem (NAFFS, dedicated file `type=0x53 'S'`, `index=0`, zero project slots sacrificed) so standalone and USB reboots remember the last mode automatically.
+- `LPP3_NativeLab` also records `last_scale_mode` in `%APPDATA%\ScaleBridge-Native\prefs.json` and defaults to `PLAY_MODE_NATIVE` (respecting the Launchpad's on-device flash state), while still supporting `PLAY_MODE_ALWAYS_SCALE`, `PLAY_MODE_ALWAYS_CHROMATIC`, and `PLAY_MODE_REMEMBER_LAST` overrides via `prefs.json`.
 
 ## 2. Firmware Hooks, Bidirectional Host Sync & Safety Guarantees
 
-- **RAM Sideband**: Boot allocation at `0x4d04e` expands from `8` bytes (`20`-byte adapter) to `80` bytes (adding a persistent 16-byte TX buffer at `+0x40..+0x4F`), anchored by the existing global adapter pointer at `0x200007c0`.
+- **RAM Sideband**: Boot allocation at `0x4d04e` expands from `8` bytes (`20`-byte adapter) to `96` bytes (`+0x38` `note_settings*`, `+0x3c` cached `persisted_play_mode`, `+0x3d` NAFFS ping-pong slot, `+0x40..+0x4F` persistent 16-byte TX buffer, `+0x50..+0x5F` two 8-byte NAFFS ping-pong buffers), anchored by `0x200007c0`.
 - **Bounds safety**: `ScaleTypeSelectView::onChange` (`0x2df7c`) indexes a 16-pad LED buffer without bounds checking and project save writes `mirror[1]` to `USER[77]`. `model.property[1]` is never set above `15`. Pressing any scale pad on the controller clears `custom_active = 0` (`0x2df44`).
 - **Engines patched**:
   - `Scaler::configure` (`0x4f96`) -> feeds `Sequencer` Scale tracks and `Note` quantize/filter.
@@ -96,15 +97,15 @@ F0 7D 4C 50 53 07 <scale_mode: 0 | 1> F7
   - `ChordModeModelController` voicing table (`0x2bf66`, removing the `len 5..8` assert trap at `0x2bf84`) and interval table (`0x2bfae`).
   - `Sequencer Play Area` (`0x4a08`): delegates `<= 7`-note scales to stock layout, maps `8`-note scales as 8 columns/row (no duplicate column), and packs `9–10`-note scales sequentially within the existing `224`-byte grid buffer. `PerformancePadView::getColor` (`0x1310`, `0x133c`) and all `9` LED-write callers apply `LPS\x03` palette colors to idle Scale/Chromatic Play Area pads while preserving Drum tracks, active steps, playing highlights, and out-of-range feedback.
   - **Bidirectional reporting**: `ScaleTypeSelectView::onPress` (`0x2df5a`) and `ScaleRootSelectView::onPress` (`0x2e040`) tail-call `sb_manual_notify_tx`, updating all local views first and sending `LPS\x04` over Port 3 (`0x08065607`). `LPP3_NativeLab` supports `SYNC_BIDIRECTIONAL` (default, with 3-tick holdoff & Launchpad-only scale protection), `SYNC_LIVE_MASTER`, `SYNC_LAUNCHPAD_MASTER`, and `SYNC_LOCKED`.
-  - **Play-mode memory**: `NoteModePadView::ctor` (`0x2a54c`) captures `note_settings` into `[sb+0x38]`, `sb_cmd_v6` handles `LPS\x06`, and `NoteSettingsView::onPress` (`0x2e524`) tail-calls `sb_note_settings_notify_tx` to report manual Chromatic/Scale toggles via `LPS\x07`.
+  - **Play-mode memory & on-device NAFFS persistence**: `NoteModePadView::ctor` (`0x2a54c`) captures `note_settings` into `[sb+0x38]`, preserves all caller/callee-saved registers, reads NAFFS `(type=0x53, index=0)` synchronously (`0x4280e`/`0x427a0`), validates the 8-byte record (`53 42 01 <mode:0|1> 00 00 00 <0xB5^mode>`), and restores `note_settings` property `1` at boot even without Ableton Live connected. Manual pad toggles in `NoteSettingsView::onPress` (`0x2e524`) deduplicate against `[sb+0x3c]` (avoiding flash wear on Overlap changes) and enqueue an async NAFFS write via `NaffsModule_EnqueueWrite` (`0x42e34`) with `cb=NULL` (never colliding with `FlashManager` Project/Custom Mode/GlobalSettings saves), plus emit `LPS\x07`. `LPS\x06` updates RAM state without writing flash. All 64 Project slots and 8 Custom Mode slots remain completely untouched (`511` total NAFFS slots).
 
 ## 3. Offline Emulation Results (`test_v2_exp.py`)
 
 Executed via `uv run --python 3.12 --with keystone-engine --with unicorn python -B test_v2_exp.py`:
 
-- **Build**: `2,044` bytes of Thumb-2 extension code in free flash (`0x6c000`), `2,426` changed decoded bytes, bitwise CRC-32 and `14,338` SysEx frames validated.
+- **Build**: `build_v2_exp.py` places Thumb-2 extension code in free flash (`0x6c000`), validates bitwise CRC-32 and `14,338` SysEx frames.
 - **RC1 parity**: `192` root×scale pairs + repeat suppression + early-frame & port filtering.
 - **Full Live 13 coverage**: All `35` scales × `12` roots (`420` pairs) passed with zero `0x40ea` firmware assertions across `Scaler`, `NoteModePadView` (Scale & Chromatic), `ChordModeModelController`, `Sequencer Play Area`, `ScaleRootSelectView`, and `ScaleTypeSelectView` safety.
 - **Note Mode & Sequencer Play Area coloring**: All 4 `color_mode` values (`0..3`), press/release restoration, `dup_map` dual-pad writes, Drum track preservation, Chromatic Play Area in/out-of-scale separation, playing/out-of-range preservation, invalid `LPS\x03` rejections, and simulated `LPP3_NativeLab` default `COLOR_TRACK` (ROLI-style track color sync) playback verified.
 - **Bidirectional & Closed-Loop ROLI Sync**: Verified manual Root/Scale hardware presses (`LPS\x04`), zero hardware echo on host writes, `LPS\x05` host queries, preservation of custom scale on manual Root press, `Launchpad <-> LPP3_NativeLab -> simulated ROLI` propagation without loopback ticks, Launchpad-only scale preservation (Marva), and all 4 `SYNC_*` modes.
-- **Boot/Reconnect Play-Mode Memory**: Verified `0x2a54c` capture, `LPS\x06` (`0/1`) + invalid rejections, `0x2e470` manual Chromatic/Scale toggle (`LPS\x07`), zero mid-session override, and `%APPDATA%\ScaleBridge-Native\prefs.json` persistence across all 4 `PLAY_MODE_*` policies.
+- **Boot/Reconnect Play-Mode Memory & On-Device NAFFS Persistence**: Verified `0x2a54c` capture (including register preservation across `0x2a54c`), NAFFS `(0x53, 0)` synchronous boot read and standalone Chromatic/Scale cold-boot restoration without Ableton, deduplicated async NAFFS writes on manual `0x2e470` toggle (zero flash writes on Overlap changes and `LPS\x06`), ping-pong buffer isolation, corrupted NAFFS record rejection, `LPS\x06` (`0/1`) + invalid rejections, `LPS\x07` hardware TX, zero mid-session override, `PLAY_MODE_NATIVE` default, and `%APPDATA%\ScaleBridge-Native\prefs.json` persistence across all 4 `PLAY_MODE_*` policies.

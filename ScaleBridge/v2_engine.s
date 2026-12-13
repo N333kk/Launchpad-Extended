@@ -28,6 +28,12 @@ sb_init:
     str r3, [r0, #0x44]
     str r3, [r0, #0x48]
     str r3, [r0, #0x4c]
+    str r3, [r0, #0x50]
+    str r3, [r0, #0x54]
+    str r3, [r0, #0x58]
+    str r3, [r0, #0x5c]
+    movs r3, #0xff
+    strb.w r3, [r0, #0x3c]       @ persisted_play_mode = 0xFF (not loaded yet)
     adr r3, sb_methods
     str r3, [r0, #8]
     adds r2, r0, #8
@@ -1010,20 +1016,77 @@ sb_tx_sysex_fn:
 
 @ ----------------------------------------------------------------------------
 @ Capture NoteSettings Model* during NoteModePadView::ctor (0x2a54c):
-@ Preserves ALL registers r0..r11 and executes replaced `str.w sb, [r4, #0x128]`.
+@ Preserves r0..r11 (args for 0x52f6 at 0x2a55c) and executes `str.w sb, [r4, #0x128]`.
+@ Loads standalone persisted Chromatic/Scale state from NAFFS (type=0x53, index=0).
 @ ----------------------------------------------------------------------------
 sb_capture_note_settings:
     str.w sb, [r4, #0x128]
-    push {r0, lr}
+    push {r0, r1, r2, r3, r4, r5, r6, lr}
+    sub sp, #8
+    mov r4, sb                   @ r4 = note_settings*
     bl sb_get_sb
-    cbz r0, sb_cns_done
-    str.w sb, [r0, #0x38]
+    mov r5, r0
+    cbz r5, sb_cns_done
+    str r4, [r5, #0x38]
+    @ Check NAFFS record size (type=0x53, index=0)
+    movs r0, #0x53
+    movs r1, #0
+    ldr r3, sb_naffs_size_fn
+    blx r3
+    cmp r0, #8
+    bne sb_cns_done
+    @ Read 8-byte record into [sb + 0x50]
+    adds r6, r5, #0x50
+    movs r0, #8
+    str r0, [sp]
+    movs r0, #0x53
+    movs r1, #0
+    movs r2, #0
+    mov r3, r6
+    ldr.w ip, sb_naffs_read_fn
+    blx ip
+    cbnz r0, sb_cns_done
+    ldrb r0, [r6]
+    cmp r0, #0x53
+    bne sb_cns_done
+    ldrb r0, [r6, #1]
+    cmp r0, #0x42
+    bne sb_cns_done
+    ldrb r0, [r6, #2]
+    cmp r0, #1
+    bne sb_cns_done
+    ldrb r6, [r6, #3]
+    cmp r6, #1
+    bhi sb_cns_done
+    adds r0, r5, #0x50
+    ldrb r0, [r0, #7]
+    eor r1, r6, #0xb5
+    cmp r0, r1
+    bne sb_cns_done
+    strb.w r6, [r5, #0x3c]       @ cache persisted_play_mode
+    mov r0, r4
+    movs r1, #1
+    ldr r3, sb_tx_get_prop
+    blx r3
+    ldrb r0, [r0]
+    cmp r0, r6
+    beq sb_cns_done
+    mov r0, r4
+    movs r1, #1
+    ldr r3, sb_ns_mutate_fn
+    blx r3
+    strb r6, [r0]
+    mov r0, r4
+    ldr r3, sb_tx_notify_fn
+    blx r3
 sb_cns_done:
-    pop {r0, pc}
+    add sp, #8
+    pop {r0, r1, r2, r3, r4, r5, r6, pc}
 
 @ ----------------------------------------------------------------------------
 @ Manual NoteSettingsView::onPress notify wrapper (0x2e524):
-@ Calls stock Model::notify(0x08014267), then sends 8-byte LPS\x07 play mode.
+@ Calls stock Model::notify(0x08014267), persists Chromatic/Scale to NAFFS if changed,
+@ and sends 8-byte LPS\x07 play mode.
 @ ----------------------------------------------------------------------------
 sb_note_settings_notify_tx:
     push {r4, lr}
@@ -1031,8 +1094,72 @@ sb_note_settings_notify_tx:
     ldr r3, sb_tx_notify_fn
     blx r3
     mov r0, r4
+    movs r1, #1
+    ldr r3, sb_tx_get_prop
+    blx r3
+    ldrb r0, [r0]
+    and r0, r0, #1
+    bl sb_persist_play_mode
+    mov r0, r4
     bl sb_tx_play_mode
     pop {r4, pc}
+
+@ ----------------------------------------------------------------------------
+@ sb_persist_play_mode(r0=scale_mode: 0|1):
+@   Deduplicates against [sb+0x3c] and enqueues an 8-byte write to NAFFS
+@   (type=0x53, index=0) via NaffsModule_EnqueueWrite(0x42e34) with cb=NULL.
+@ ----------------------------------------------------------------------------
+sb_persist_play_mode:
+    push {r4, r5, r6, lr}
+    sub sp, #16
+    and r4, r0, #1
+    bl sb_get_sb
+    mov r5, r0
+    cbz r5, sb_ppm_done
+    ldrb.w r1, [r5, #0x3c]
+    cmp r1, r4
+    beq sb_ppm_done
+    strb.w r4, [r5, #0x3c]
+    ldrb.w r2, [r5, #0x3d]
+    eor r2, r2, #1
+    and r2, r2, #1
+    strb.w r2, [r5, #0x3d]
+    lsls r2, r2, #3
+    adds r2, r2, #0x50
+    adds r2, r5, r2
+    movs r1, #0x53
+    strb r1, [r2]
+    movs r1, #0x42
+    strb r1, [r2, #1]
+    movs r1, #1
+    strb r1, [r2, #2]
+    strb r4, [r2, #3]
+    movs r1, #0
+    strb r1, [r2, #4]
+    strb r1, [r2, #5]
+    strb r1, [r2, #6]
+    eor r3, r4, #0xb5
+    strb r3, [r2, #7]
+    str r1, [sp]
+    str r1, [sp, #4]
+    str r1, [sp, #8]
+    movs r0, #0x53
+    movs r3, #8
+    ldr r6, sb_naffs_write_fn
+    blx r6
+sb_ppm_done:
+    add sp, #16
+    pop {r4, r5, r6, pc}
+
+.align 2
+sb_naffs_size_fn:
+    .word 0x0805280f
+sb_naffs_read_fn:
+    .word 0x080527a1
+sb_naffs_write_fn:
+    .word 0x08052e35
+sb_ns_mutate_fn:
+    .word 0x0801448f
 
 @ ----------------------------------------------------------------------------
 @ sb_tx_play_mode(r0=note_settings):
