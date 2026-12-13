@@ -654,6 +654,9 @@ def run_suite() -> None:
         def port_settings_changed(self):
             pass
 
+        def process_midi_bytes(self, midi_bytes, midi_processor):
+            pass
+
         def update_display(self):
             pass
 
@@ -848,7 +851,11 @@ def run_suite() -> None:
         tx_frames.clear()
         execute(0x2DF32, 0x6FFF0, type_view, lp_idx)
         assert len(tx_frames) == 1
-        rs_bi.receive_midi(tx_frames[0][1])
+        # Live 13 delivers SysEx via receive_midi_chunk -> process_midi_bytes; also keep receive_midi working.
+        if lp_idx % 2 == 0:
+            rs_bi.process_midi_bytes(tx_frames[0][1], lambda r, d: None)
+        else:
+            rs_bi.receive_midi(tx_frames[0][1])
         assert rs_bi.song.scale_name == live_name
         assert ('scale', live_name) in roli_events
         roli_events.clear()

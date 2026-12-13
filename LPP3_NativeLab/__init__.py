@@ -62,6 +62,13 @@ class Native(Launchpad_Pro_MK3):
             return
         super().receive_midi(midi_bytes)
 
+    def process_midi_bytes(self, midi_bytes, midi_processor):
+        state = decode_state(midi_bytes)
+        if state is not None:
+            self._handle_device_state(*state)
+            return
+        super().process_midi_bytes(midi_bytes, midi_processor)
+
     def _handle_device_state(self, root, scale_idx, intervals):
         if not self._sb_active or self.SYNC_MODE not in (SYNC_BIDIRECTIONAL, SYNC_LAUNCHPAD_MASTER):
             logging.getLogger(__name__).info('NativeLab RX ignored (mode=%s)', self.SYNC_MODE)
