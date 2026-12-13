@@ -36,7 +36,7 @@ from unicorn.arm_const import (
     UC_ARM_REG_SP,
 )
 
-from build_v2_exp import BASE, STOCK_SYX, build, decode_syx, load_corefw_tools
+from build_v2_exp import BASE, STOCK_SYX, asm_at, build, decode_syx, load_corefw_tools
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'LPP3_NativeLab'))
 import protocol  # noqa: E402
@@ -244,43 +244,26 @@ def run_suite() -> None:
             assert send(pkt_d_maj, src)
     assert not send(pkt_d_maj)
 
-    # Set up views pointing to real scale_model
+    # Assert NoteModePadView::ctor (0x2a54c) is 100% stock untouched
+    assert v2_bin[0x2A54C:0x2A550] == stock_bin[0x2A54C:0x2A550]
+
+    # Set up views pointing to real scale_model using genuine NoteSettingsModel::ctor (0x4d8e0 -> sb_init_note_settings)
     put(note_led_holder, note_leds)
-    put(note_settings, 4, 0, 0, note_settings_vals, 0)
+    u.mem_write(note_settings, b'\x00' * 0x20)
+    assert execute(0x4D8E0, 0x4D8E4, note_settings, 4) == note_settings
+    assert word(sb_ptr + 0x38) == note_settings
+    assert word(note_settings + 8) == 0
+    assert u.mem_read(sb_ptr + 0x3C, 4) == b'\xff\x00\xff\xff'
+    assert u.mem_read(execute(0x437E, 0x6FFF0, note_settings, 1), 1)[0] == 0  # stock Chromatic
+    assert u.mem_read(execute(0x437E, 0x6FFF0, note_settings, 2), 1)[0] == 3  # stock Scale Overlap
+    assert u.mem_read(execute(0x437E, 0x6FFF0, note_settings, 3), 1)[0] == 3  # stock Chrom Overlap
+    note_settings_vals = word(note_settings + 0xC)
     # octave=-1 (base C=36), scale_mode=1 (Scale), scale_overlap=0 (1 row per octave), chrom_overlap=3
-    put(note_settings_vals, 0xFF, 1, 0, 3)
+    u.mem_write(note_settings_vals, pack('<8I', 0xFF, 1, 0, 3, 0xFF, 1, 0, 3))
     put(note_view + 4, note_led_holder)
     u.mem_write(note_view + 0x120, b'\x15')  # pressed LED = 21 (green)
     put(note_view + 0x128, note_settings)
     put(note_view + 0x12C, scale_model)
-
-    # Simulate NoteModePadView::ctor capture hook (0x2a54c -> sb_capture_note_settings) as happens at boot
-    # Verify all caller/callee-saved registers r0..r8 stay intact across 0x2a54c -> 0x2a55c (`bl #0x52f6`).
-    u.mem_write(note_view + 0x128, b'\x00' * 4)
-    u.reg_write(UC_ARM_REG_R0, 0x11111111)
-    u.reg_write(UC_ARM_REG_R1, 0x22222222)
-    u.reg_write(UC_ARM_REG_R2, 0x33333333)
-    u.reg_write(UC_ARM_REG_R3, 0x44444444)
-    u.reg_write(UC_ARM_REG_R4, note_view)
-    u.reg_write(UC_ARM_REG_R5, 0x55555555)
-    u.reg_write(UC_ARM_REG_R6, 0x66666666)
-    u.reg_write(UC_ARM_REG_R7, 0x77777777)
-    u.reg_write(UC_ARM_REG_R8, 0x88888888)
-    u.reg_write(UC_ARM_REG_SB, note_settings)
-    u.reg_write(UC_ARM_REG_SP, stack)
-    u.reg_write(UC_ARM_REG_LR, BASE + 0x2A550 + 1)
-    u.emu_start(BASE + 0x2A54C + 1, BASE + 0x2A550, count=5000)
-    assert u.reg_read(UC_ARM_REG_R0) == 0x11111111
-    assert u.reg_read(UC_ARM_REG_R1) == 0x22222222
-    assert u.reg_read(UC_ARM_REG_R2) == 0x33333333
-    assert u.reg_read(UC_ARM_REG_R3) == 0x44444444
-    assert u.reg_read(UC_ARM_REG_R5) == 0x55555555
-    assert u.reg_read(UC_ARM_REG_R6) == 0x66666666
-    assert u.reg_read(UC_ARM_REG_R7) == 0x77777777
-    assert u.reg_read(UC_ARM_REG_R8) == 0x88888888
-    assert word(note_view + 0x128) == note_settings
-    assert word(sb_ptr + 0x38) == note_settings
-    assert u.mem_read(sb_ptr + 0x3C, 4) == b'\xff\x00\xff\xff'
 
     put(chord_ctrl + 4, scale_model)
     put(chord_ctrl + 8, chord_notify)
@@ -1092,34 +1075,36 @@ def run_suite() -> None:
     assert len(naffs_writes) == 5
     assert naffs_writes[-1][3] == bytes([0x53, 0x42, 0x02, 1, 0, 5, 0, 0xB6 ^ 1 ^ 0 ^ 5])
 
-    # 8d. Simulated STANDALONE cold reboots (zero host MIDI / Ableton) restore mode + BOTH overlaps!
-    def reboot_standalone(stock_default_mode: int = 0, scale_ov: int = 3, chrom_ov: int = 3) -> None:
-        nonlocal sb_ptr
+    # 8d. Simulated STANDALONE cold reboots (zero host MIDI / Ableton) using genuine 0x4d8e0 restore mode + BOTH overlaps!
+    saved_heap_ns = heap
+
+    def reboot_standalone() -> None:
+        nonlocal sb_ptr, note_settings_vals, heap
+        heap = saved_heap_ns
         put(app + 0x10C, 0)
         execute(0x4D046, 0x4D066, receiver, 0, 0, 0)
         sb_ptr = word(ram + 0x7C0)
         assert u.mem_read(sb_ptr + 0x3C, 1) == b'\xff'
         assert u.mem_read(sb_ptr + 0x3E, 2) == b'\xff\xff'
         put(app + 0x10C, ctrl)
-        force_boot_play_mode(stock_default_mode, scale_ov, chrom_ov)
-        u.mem_write(note_view + 0x128, b'\x00' * 4)
-        u.reg_write(UC_ARM_REG_R4, note_view)
-        u.reg_write(UC_ARM_REG_SB, note_settings)
-        u.reg_write(UC_ARM_REG_SP, stack)
-        u.reg_write(UC_ARM_REG_LR, BASE + 0x2A550 + 1)
-        u.emu_start(BASE + 0x2A54C + 1, BASE + 0x2A550, count=5000)
+        u.mem_write(note_settings, b'\x00' * 0x20)
+        assert execute(0x4D8E0, 0x4D8E4, note_settings, 4) == note_settings
+        assert word(sb_ptr + 0x38) == note_settings
+        assert word(note_settings + 8) == 0
+        note_settings_vals = word(note_settings + 0xC)
+        put(ns_view + 0xC, note_settings)
 
-    # Standalone cold reboot from stock defaults (0, 3, 3) -> restores Scale(1), ScaleOv=0 (1 row/oct), ChromOv=5!
-    reboot_standalone(stock_default_mode=0, scale_ov=3, chrom_ov=3)
+    # Standalone cold reboot via genuine NoteSettingsModel::ctor -> restores Scale(1), ScaleOv=0 (1 row/oct), ChromOv=5!
+    reboot_standalone()
     assert cur_play_mode() == 1 and cur_scale_overlap() == 0 and cur_chrom_overlap() == 5
     assert u.mem_read(sb_ptr + 0x3C, 1) == b'\x01'
     assert u.mem_read(sb_ptr + 0x3E, 2) == bytes([0, 5])
 
-    # Verify NoteModePadView renders 1 row per octave in C Major using the restored Scale Overlap = 0
+    # Verify NoteModePadView renders 1 row per octave in C Major using the restored Scale Overlap = 0 (stock octave=0 -> C3=48)
     assert not send(protocol.encode_v1(0, (0, 2, 4, 5, 7, 9, 11)))
     execute(0x2AEAC, 0x6FFF0, note_view)
     notes_after_reboot = list(u.mem_read(note_view + 0x14, 64))
-    assert notes_after_reboot[56] == 36 and notes_after_reboot[48] == 48  # row 1 starts exactly 1 octave above row 0
+    assert notes_after_reboot[56] == 48 and notes_after_reboot[48] == 60  # row 1 starts exactly 1 octave above row 0
 
     # Corrupt NAFFS records (bad checksum, bad magic, wrong version, bad mode, invalid overlaps) are ignored
     for bad in (
@@ -1132,7 +1117,7 @@ def run_suite() -> None:
         bytes([0x53, 0x42, 0x02, 1]),                            # wrong length (4 != 8)
     ):
         naffs_store[(0x53, 0)] = bad
-        reboot_standalone(stock_default_mode=0, scale_ov=3, chrom_ov=3)
+        reboot_standalone()
         assert cur_play_mode() == 0 and cur_scale_overlap() == 3 and cur_chrom_overlap() == 3
         assert u.mem_read(sb_ptr + 0x3C, 1) == b'\xff'
         assert u.mem_read(sb_ptr + 0x3E, 2) == b'\xff\xff'
@@ -1229,6 +1214,336 @@ def run_suite() -> None:
     assert not assert_hits
     assert len(stock_bin) == len(v2_bin)
     print('OK: Boot/reconnect Chromatic/Scale play-mode memory (LPS\\x06/LPS\\x07 & 4 policies) verified')
+
+    test_real_naffs_nor_flash(v2_bin, offs)
+
+
+def test_real_naffs_nor_flash(v2_bin: bytes, offs: dict[str, int]) -> None:
+    """Exercise build 483's REAL NAFFS engine (naffs_init/open/read/write/unlink/cleanup/lookup)
+    against a strict 16 MB SPI NOR flash model (no 0->1 bit flips without 4KB erase).
+    """
+    u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+    img = bytearray(v2_bin)
+    ram = 0x20000000
+    u.mem_map(BASE, len(img), UC_PROT_READ | UC_PROT_EXEC)
+    u.mem_map(ram, 0x50000)
+
+    # HAL stub page (RX) with tiny `bx lr` targets + synchronous in-CPU App_Naffs bridges
+    stubs = 0x30000000
+    u.mem_map(stubs, 0x1000, UC_PROT_READ | UC_PROT_EXEC)
+    u.mem_write(stubs, b'\x70\x47' * 16)
+
+    # Replace App_Naffs wrapper wait loops (0x4280e, 0x427a0, 0x42e34) with synchronous single-CPU NAFFS calls
+    bridge_size = asm_at(
+        """
+        push {r4, lr}
+        sub sp, #8
+        mov r2, sp
+        bl 0x0801c320
+        cmp r0, #0
+        ite eq
+        ldreq r0, [sp]
+        movne r0, #0
+        add sp, #8
+        pop {r4, pc}
+        """,
+        0x4280E,
+    )
+    assert len(bridge_size) <= (0x4285A - 0x4280E)
+    img[0x4280E:0x4280E + len(bridge_size)] = bridge_size
+
+    bridge_read = asm_at(
+        """
+        push {r4, r5, r6, r7, lr}
+        sub sp, #12
+        mov r4, r2
+        mov r5, r3
+        ldr r6, [sp, #32]
+        movs r2, #0
+        bl 0x0801b980
+        mov r7, r0
+        cmp r7, #0
+        blt br_err
+        mov r1, r4
+        bl 0x0801c4b8
+        cbnz r0, br_close_err
+        mov r0, r7
+        mov r1, r5
+        mov r2, r6
+        add r3, sp, #4
+        bl 0x0801bfd2
+        mov r4, r0
+        mov r0, r7
+        bl 0x0801bc66
+        mov r0, r4
+        add sp, #12
+        pop {r4, r5, r6, r7, pc}
+    br_close_err:
+        mov r0, r7
+        bl 0x0801bc66
+    br_err:
+        movs r0, #1
+        add sp, #12
+        pop {r4, r5, r6, r7, pc}
+        """,
+        0x427A0,
+    )
+    assert len(bridge_read) <= (0x4280E - 0x427A0)
+    img[0x427A0:0x427A0 + len(bridge_read)] = bridge_read
+
+    bridge_write = asm_at(
+        """
+        push {r4, r5, r6, r7, r8, lr}
+        sub sp, #8
+        mov r4, r0
+        mov r5, r1
+        mov r6, r2
+        mov r7, r3
+        ldr r0, [sp, #32]
+        cbnz r0, bw_append
+        mov r0, r4
+        mov r1, r5
+        mov r2, sp
+        bl 0x0801c320
+        cbnz r0, bw_open_create
+        mov r0, r4
+        mov r1, r5
+        bl 0x0801c100
+    bw_open_create:
+        movs r2, #2
+        b bw_do_open
+    bw_append:
+        movs r2, #1
+    bw_do_open:
+        mov r0, r4
+        mov r1, r5
+        bl 0x0801b980
+        mov r8, r0
+        cmp.w r8, #0
+        blt bw_err
+        mov r1, r6
+        mov r2, r7
+        bl 0x0801bd6c
+        mov r4, r0
+        mov r0, r8
+        bl 0x0801bc66
+        mov r0, r4
+        add sp, #8
+        pop {r4, r5, r6, r7, r8, pc}
+    bw_err:
+        movs r0, #1
+        add sp, #8
+        pop {r4, r5, r6, r7, r8, pc}
+        """,
+        0x42E34,
+    )
+    assert len(bridge_write) <= (0x42E92 - 0x42E34)
+    img[0x42E34:0x42E34 + len(bridge_write)] = bridge_write
+    u.mem_write(BASE, bytes(img))
+
+    # Strict 16 MB SPI NOR flash (4096 sectors x 4096 bytes, initialized erased = 0xFF)
+    FLASH_SIZE = 4096 * 4096
+    nor = bytearray(b'\xff' * FLASH_SIZE)
+
+    def hal_init(cpu, pc, size, user):
+        cpu.reg_write(UC_ARM_REG_R0, 0)
+        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+    def hal_erase(cpu, pc, size, user):
+        addr = cpu.reg_read(UC_ARM_REG_R0)
+        assert addr % 4096 == 0 and addr + 4096 <= FLASH_SIZE, f'Invalid erase addr {hex(addr)}'
+        nor[addr:addr + 4096] = b'\xff' * 4096
+        cpu.reg_write(UC_ARM_REG_R0, 0)
+        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+    def hal_read(cpu, pc, size, user):
+        dst = cpu.reg_read(UC_ARM_REG_R0)
+        addr = cpu.reg_read(UC_ARM_REG_R1)
+        length = cpu.reg_read(UC_ARM_REG_R2)
+        assert addr + length <= FLASH_SIZE, f'OOB NOR read {hex(addr)}+{length}'
+        u.mem_write(dst, bytes(nor[addr:addr + length]))
+        cpu.reg_write(UC_ARM_REG_R0, 0)
+        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+    def hal_write(cpu, pc, size, user):
+        src = cpu.reg_read(UC_ARM_REG_R0)
+        addr = cpu.reg_read(UC_ARM_REG_R1)
+        length = cpu.reg_read(UC_ARM_REG_R2)
+        assert addr + length <= FLASH_SIZE, f'OOB NOR write {hex(addr)}+{length}'
+        data = bytes(u.mem_read(src, length))
+        for k, b in enumerate(data):
+            old = nor[addr + k]
+            # Strict NOR rule: bits can ONLY transition 1 -> 0 without sector erase!
+            assert (old & b) == b, f'NOR bit-flip violation at {hex(addr+k)}: old=0x{old:02x} new=0x{b:02x}'
+            nor[addr + k] = b
+        cpu.reg_write(UC_ARM_REG_R0, 0)
+        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+    hal_addrs = [stubs + 0, stubs + 4, stubs + 8, stubs + 12]
+    for fn, addr in zip((hal_init, hal_erase, hal_read, hal_write), hal_addrs):
+        u.hook_add(UC_HOOK_CODE, fn, begin=addr, end=addr)
+
+    for a in (0x40EA, 0x5770):
+        def _trap(cpu, pc, size, user, src=hex(a)):
+            lr = cpu.reg_read(UC_ARM_REG_LR)
+            raise AssertionError(f'Firmware/RTOS assert {src} hit from LR={hex(lr - BASE)}')
+        u.hook_add(UC_HOOK_CODE, _trap, begin=BASE + a, end=BASE + a)
+
+    # Suppress USB MIDI TX
+    def _noop_ret(cpu, pc, size, user):
+        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+    u.hook_add(UC_HOOK_CODE, _noop_ret, begin=BASE + 0x55606, end=BASE + 0x55606)
+
+    write_audit = []
+
+    def _audit_enqueue(cpu, pc, size, user):
+        sp = cpu.reg_read(UC_ARM_REG_SP)
+        append, cb, ctx = unpack('<III', u.mem_read(sp, 12))
+        ftype = cpu.reg_read(UC_ARM_REG_R0) & 0xFF
+        fidx = cpu.reg_read(UC_ARM_REG_R1) & 0xFFFF
+        length = cpu.reg_read(UC_ARM_REG_R3)
+        assert cb == 0 and ctx == 0, f'Expected NULL callback/ctx, got cb={hex(cb)} ctx={hex(ctx)}'
+        write_audit.append((ftype, fidx, length))
+
+    u.hook_add(UC_HOOK_CODE, _audit_enqueue, begin=BASE + 0x42E34, end=BASE + 0x42E34)
+
+    heap = ram + 0x9000
+
+    def alloc(cpu, pc, size, user):
+        nonlocal heap
+        n = cpu.reg_read(UC_ARM_REG_R0)
+        cpu.reg_write(UC_ARM_REG_R0, heap)
+        heap += (n + 7) & ~7
+        assert heap < ram + 0xB000
+        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+    for a in (0x3E38, 0x3ED4, 0x3F22):
+        u.hook_add(UC_HOOK_CODE, alloc, begin=BASE + a, end=BASE + a)
+
+    stack = ram + 0x8000
+    app = ram + 0x1000
+    receiver = ram + 0x2000
+    ns_obj = ram + 0x3000
+    ns_view = ram + 0x3400
+    hal_cfg = ram + 0x4000
+    scratch = ram + 0x20000  # for large project writes/reads
+
+    def call(addr: int, *args: int) -> int:
+        for i, val in enumerate(args):
+            u.reg_write(UC_ARM_REG_R0 + i, val)
+        u.reg_write(UC_ARM_REG_SP, stack)
+        u.reg_write(UC_ARM_REG_LR, BASE + 0x6FFF1)
+        u.reg_write(UC_ARM_REG_R4, app)
+        u.emu_start(BASE + addr + 1, BASE + 0x6FFF0, count=2000000)
+        assert u.reg_read(UC_ARM_REG_PC) == BASE + 0x6FFF0
+        return u.reg_read(UC_ARM_REG_R0)
+
+    def mount_naffs() -> None:
+        # HAL struct: [0]=init, [4]=erase, [8]=0, [0xC]=read, [0x10]=write, [0x14]=0, [0x18]=0, [0x1C]=0
+        u.mem_write(hal_cfg, pack('<8I', hal_addrs[0] + 1, hal_addrs[1] + 1, 0, hal_addrs[2] + 1, hal_addrs[3] + 1, 0, 0, 0))
+        rc = call(0x0B748, hal_cfg)
+        assert rc == 0, f'naffs_init returned {rc}'
+
+    mount_naffs()
+
+    # Pre-populate realistic Novation files on SPI NOR flash using real naffs_open/write/close
+    novation_files = {
+        (0, 0): bytes((i * 13 + 7) & 0xFF for i in range(44)),       # GlobalSettings (44B)
+        (1, 0): bytes((i * 29 + 3) & 0xFF for i in range(49136)),    # Project 1 (49,136B)
+        (1, 63): bytes((i * 41 + 9) & 0xFF for i in range(49136)),   # Project 64 (49,136B)
+        (2, 0): bytes((i * 17 + 1) & 0xFF for i in range(512)),      # Custom Mode 1 (512B)
+        (3, 0): bytes((i * 53 + 5) & 0xFF for i in range(336)),      # Metadata (336B)
+    }
+    for (ftype, fidx), payload in novation_files.items():
+        u.mem_write(scratch, payload)
+        fd = call(0x0B980, ftype, fidx, 2)
+        assert fd < 0x80000000, f'naffs_open create ({ftype},{fidx}) failed: {fd}'
+        rc = call(0x0BD6C, fd, scratch, len(payload))
+        assert rc == 0, f'naffs_write ({ftype},{fidx}) failed: {rc}'
+        call(0x0BC66, fd)
+
+    def boot_app_and_note_settings() -> tuple[int, int, int]:
+        nonlocal heap
+        heap = ram + 0x9000
+        u.mem_write(app, b'\x00' * 0x200)
+        u.mem_write(ns_obj, b'\x00' * 0x40)
+        # Call 0x4d046..0x4d066 (sb_init) + 0x4d8e0..0x4d8e4 (sb_init_note_settings)
+        u.reg_write(UC_ARM_REG_R0, receiver)
+        u.reg_write(UC_ARM_REG_R1, 0)
+        u.reg_write(UC_ARM_REG_R2, 0)
+        u.reg_write(UC_ARM_REG_R3, 0)
+        u.reg_write(UC_ARM_REG_SP, stack)
+        u.reg_write(UC_ARM_REG_LR, BASE + 0x4D067)
+        u.reg_write(UC_ARM_REG_R4, app)
+        u.emu_start(BASE + 0x4D046 + 1, BASE + 0x4D066, count=200000)
+        u.reg_write(UC_ARM_REG_R0, ns_obj)
+        u.reg_write(UC_ARM_REG_R1, 4)
+        u.reg_write(UC_ARM_REG_SP, stack)
+        u.reg_write(UC_ARM_REG_LR, BASE + 0x4D8E5)
+        u.emu_start(BASE + 0x4D8E0 + 1, BASE + 0x4D8E4, count=200000)
+        assert u.reg_read(UC_ARM_REG_R0) == ns_obj
+        u.mem_write(ns_view + 0xC, pack('<I', ns_obj))
+        return tuple(u.mem_read(call(0x437E, ns_obj, p), 1)[0] for p in (1, 2, 3))
+
+    def read_cur() -> tuple[int, int, int]:
+        return tuple(u.mem_read(call(0x437E, ns_obj, p), 1)[0] for p in (1, 2, 3))
+
+    # Boot 1: empty ScaleBridge file -> stock defaults (0, 3, 3)
+    assert boot_app_and_note_settings() == (0, 3, 3)
+
+    # Execute 20 realistic user pad presses across Chromatic/Scale & Overlap pads 0..4 + periodic naffs_cleanup
+    pad_sequence = [
+        (7, (1, 3, 3)),
+        (0, (1, 0, 3)),
+        (0, (1, 0, 3)),  # redundant press -> deduplicated!
+        (2, (1, 5, 3)),
+        (7, (0, 5, 3)),
+        (1, (0, 5, 6)),
+        (4, (0, 5, 3)),
+        (7, (1, 5, 3)),
+        (3, (1, 4, 3)),
+        (0, (1, 0, 3)),
+        (7, (0, 0, 3)),
+        (2, (0, 0, 5)),
+        (3, (0, 0, 4)),
+        (7, (1, 0, 4)),
+        (1, (1, 6, 4)),
+        (0, (1, 0, 4)),
+        (7, (0, 0, 4)),
+        (7, (1, 0, 4)),
+        (4, (1, 3, 4)),
+        (0, (1, 0, 4)),
+    ]
+    for step_idx, (pad, expected_state) in enumerate(pad_sequence):
+        call(0x2E470, ns_view, pad)
+        assert read_cur() == expected_state
+        if step_idx in (6, 13, 19):
+            # Trigger real NAFFS garbage-collection / sector erase cleanup and check 1st cold remount!
+            assert call(0x0C7FC, 0) == 0
+            u.mem_write(ram, b'\x00' * 0x50000)  # total power-off wipe of all SRAM (including NAFFS FAT/FDs!)
+            mount_naffs()                        # remount purely from SPI NOR flash bytes
+            restored = boot_app_and_note_settings()
+            assert restored == expected_state, f'Cold remount mismatch after step {step_idx}: {restored} != {expected_state}'
+
+    # Redundant press produced 19 writes out of 20 presses, all type=0x53 idx=0 len=8 with NULL callback
+    assert len(write_audit) == 19 and all(item == (0x53, 0, 8) for item in write_audit)
+
+    # Verify ALL 5 Novation files on NOR flash remained 100% byte-for-byte untouched!
+    for (ftype, fidx), expected_bytes in novation_files.items():
+        u.mem_write(scratch, pack('<I', 0))
+        assert call(0x0C320, ftype, fidx, scratch) == 0
+        got_len = unpack('<I', u.mem_read(scratch, 4))[0]
+        assert got_len == len(expected_bytes)
+        fd = call(0x0B980, ftype, fidx, 0)
+        assert fd < 0x80000000
+        u.mem_write(scratch + 0x100, b'\x00' * len(expected_bytes))
+        assert call(0x0BFD2, fd, scratch + 0x100, len(expected_bytes), scratch) == 0
+        call(0x0BC66, fd)
+        assert bytes(u.mem_read(scratch + 0x100, len(expected_bytes))) == expected_bytes, (
+            f'Novation NAFFS file ({ftype},{fidx}) corrupted!'
+        )
+
+    print('OK: Real build 483 NAFFS + strict 16MB SPI NOR flash (20 toggles, cleanup, 3 cold remounts, Novation files intact)')
 
 
 if __name__ == '__main__':

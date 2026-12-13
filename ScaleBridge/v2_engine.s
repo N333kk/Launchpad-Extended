@@ -1017,9 +1017,10 @@ sb_tx_sysex_fn:
     .word 0x08065607
 
 @ ----------------------------------------------------------------------------
-@ Capture NoteSettings Model* during NoteModePadView::ctor (0x2a54c):
-@ Preserves r0..r11 (args for 0x52f6 at 0x2a55c) and executes `str.w sb, [r4, #0x128]`.
-@ Loads standalone persisted Chromatic/Scale & Overlap state from NAFFS (type=0x53, index=0).
+@ Capture & Restore NoteSettings Model* at NoteSettingsModel::ctor site (0x4d8e0):
+@ Runs during App::ctor AFTER NaffsModule/NaffsThread init and BEFORE any view
+@ observes note_settings (observer_count == 0), leaving NoteModePadView::ctor untouched.
+@ Signature: note_settings* sb_init_note_settings(void* mem, uint32_t props=4)
 @ ----------------------------------------------------------------------------
 sb_valid_overlap:
     cmp r0, #0
@@ -1035,14 +1036,16 @@ sb_vo_bad:
     movs r0, #0
     bx lr
 
-sb_capture_note_settings:
-    str.w sb, [r4, #0x128]
-    push {r0, r1, r2, r3, r4, r5, r6, r7, r8, lr}
+sb_init_note_settings:
+    push {r4, r5, r6, r7, r8, lr}
     sub sp, #8
-    mov r4, sb                   @ r4 = note_settings*
+    ldr r3, sb_ns_ctor_fn
+    blx r3
+    mov r4, r0                   @ r4 = note_settings*
+    cbz r4, sb_ins_done
     bl sb_get_sb
     mov r5, r0
-    cbz r5, sb_cns_done
+    cbz r5, sb_ins_done
     str r4, [r5, #0x38]
     @ Check NAFFS record size (type=0x53, index=0)
     movs r0, #0x53
@@ -1050,7 +1053,7 @@ sb_capture_note_settings:
     ldr r3, sb_naffs_size_fn
     blx r3
     cmp r0, #8
-    bne sb_cns_done
+    bne sb_ins_done
     @ Read 8-byte v2 record into [sb + 0x50]
     adds r6, r5, #0x50
     movs r0, #8
@@ -1061,34 +1064,34 @@ sb_capture_note_settings:
     mov r3, r6
     ldr.w ip, sb_naffs_read_fn
     blx ip
-    cbnz r0, sb_cns_done
+    cbnz r0, sb_ins_done
     ldrb r0, [r6]
     cmp r0, #0x53
-    bne sb_cns_done
+    bne sb_ins_done
     ldrb r0, [r6, #1]
     cmp r0, #0x42
-    bne sb_cns_done
+    bne sb_ins_done
     ldrb r0, [r6, #2]
     cmp r0, #2
-    bne sb_cns_done
+    bne sb_ins_done
     ldrb r7, [r6, #4]            @ r7 = scale_overlap
     ldrb.w r8, [r6, #5]          @ r8 = chrom_overlap
     ldrb r6, [r6, #3]            @ r6 = scale_mode
     cmp r6, #1
-    bhi sb_cns_done
+    bhi sb_ins_done
     mov r0, r7
     bl sb_valid_overlap
-    cbz r0, sb_cns_done
+    cbz r0, sb_ins_done
     mov r0, r8
     bl sb_valid_overlap
-    cbz r0, sb_cns_done
+    cbz r0, sb_ins_done
     adds r0, r5, #0x50
     ldrb r0, [r0, #7]
     eor r1, r6, #0xb6
     eors r1, r7
     eor r1, r1, r8
     cmp r0, r1
-    bne sb_cns_done
+    bne sb_ins_done
     strb.w r6, [r5, #0x3c]       @ cache persisted_scale_mode
     strb.w r7, [r5, #0x3e]       @ cache persisted_scale_overlap
     strb.w r8, [r5, #0x3f]       @ cache persisted_chrom_overlap
@@ -1100,7 +1103,7 @@ sb_capture_note_settings:
     blx r3
     ldrb r0, [r0]
     cmp r0, r6
-    beq sb_cns_p2
+    beq sb_ins_p2
     mov r0, r4
     movs r1, #1
     ldr r3, sb_ns_mutate_fn
@@ -1108,14 +1111,14 @@ sb_capture_note_settings:
     strb r6, [r0]
     movs r0, #1
     str r0, [sp, #4]
-sb_cns_p2:
+sb_ins_p2:
     mov r0, r4
     movs r1, #2
     ldr r3, sb_tx_get_prop
     blx r3
     ldrb r0, [r0]
     cmp r0, r7
-    beq sb_cns_p3
+    beq sb_ins_p3
     mov r0, r4
     movs r1, #2
     ldr r3, sb_ns_mutate_fn
@@ -1123,14 +1126,14 @@ sb_cns_p2:
     strb r7, [r0]
     movs r0, #1
     str r0, [sp, #4]
-sb_cns_p3:
+sb_ins_p3:
     mov r0, r4
     movs r1, #3
     ldr r3, sb_tx_get_prop
     blx r3
     ldrb r0, [r0]
     cmp r0, r8
-    beq sb_cns_notify
+    beq sb_ins_notify
     mov r0, r4
     movs r1, #3
     ldr r3, sb_ns_mutate_fn
@@ -1138,15 +1141,16 @@ sb_cns_p3:
     strb r8, [r0]
     movs r0, #1
     str r0, [sp, #4]
-sb_cns_notify:
+sb_ins_notify:
     ldr r0, [sp, #4]
-    cbz r0, sb_cns_done
+    cbz r0, sb_ins_done
     mov r0, r4
     ldr r3, sb_tx_notify_fn
     blx r3
-sb_cns_done:
+sb_ins_done:
+    mov r0, r4
     add sp, #8
-    pop {r0, r1, r2, r3, r4, r5, r6, r7, r8, pc}
+    pop {r4, r5, r6, r7, r8, pc}
 
 @ ----------------------------------------------------------------------------
 @ Manual NoteSettingsView::onPress notify wrapper (0x2e524):
@@ -1239,6 +1243,8 @@ sb_pns_done:
     pop {r4, r5, r6, r7, r8, pc}
 
 .align 2
+sb_ns_ctor_fn:
+    .word 0x0804d169
 sb_naffs_size_fn:
     .word 0x0805280f
 sb_naffs_read_fn:
