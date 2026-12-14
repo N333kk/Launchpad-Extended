@@ -50,6 +50,29 @@ No Max for Live devices, Custom Modes, or host MIDI effect racks sit between you
 - **Stock Firmware**: Your own unmodified copy of **Novation Pro MK3 1.2.2 (build 483)** `.syx` file (neither stock nor modified firmware binaries are distributed here).
 - **Safety**: Back up your User Projects and Custom Modes, save your Ableton Live Set, close Live and Novation Components, and read [FIRMWARE.md](FIRMWARE.md). This is experimental firmware; the executable is unsigned (verify SHA-256 against [SHA256SUMS.txt](https://github.com/N333kk/Launchpad-Extended/releases/download/v1.0.0/SHA256SUMS.txt)).
 
+### Getting the Original Firmware (Build 483)
+
+This repository does not redistribute Novation firmware binaries. You can download the exact unmodified factory build `483` `.syx` directly from Novation's official Components server:
+
+- **Direct download (Novation official server):** [launchpadpromk3-firmware-483.syx](https://components.novationmusic.com/api/v2/firmwares/153/file) (`630,829` bytes)
+- **Official product & recovery portal:** [Novation Launchpad Pro MK3 Downloads](https://downloads.novationmusic.com/novation/launchpad-mk3/launchpad-pro-mk3-0) · [Novation Components](https://components.novationmusic.com/)
+
+Or download it from a terminal:
+
+```powershell
+# Windows (PowerShell)
+Invoke-WebRequest -Uri "https://components.novationmusic.com/api/v2/firmwares/153/file" -OutFile "launchpadpromk3-firmware-483.syx"
+```
+
+```bash
+# macOS / Linux
+curl -fL "https://components.novationmusic.com/api/v2/firmwares/153/file" -o launchpadpromk3-firmware-483.syx
+```
+
+Expected verification values (checked automatically by the installer before writing anything to your controller):
+- **Size:** `630,829` bytes
+- **SHA-256:** `35d5572942cd9a1d2d5099f4c3533ef888ac7eaffe5a832f6ad2977f2aa22a37`
+
 ### Windows (Portable GUI Installer — No Python Required)
 
 1. Download **`Launchpad-Extended-Windows-x64.exe`** from the [v1.0.0 Release](https://github.com/N333kk/Launchpad-Extended/releases/tag/v1.0.0).

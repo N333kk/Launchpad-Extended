@@ -11,7 +11,20 @@ git clone https://github.com/anthonyhfm/launchpad-core-firmware.git refs/corefw
 git -C refs/corefw checkout 9fdc7bc54abac5e450be3cc5555b65b6522055e3
 ```
 
-Place your unmodified factory build 483 firmware at `refs/protocol/483.syx` (the build validates its SHA-256 and rejects any other file). Do **not** run Python with `-O` because verification relies on assertions.
+Download the unmodified Novation Pro MK3 `1.2.2` (build `483`) firmware directly from Novation's official Components server — [launchpadpromk3-firmware-483.syx](https://components.novationmusic.com/api/v2/firmwares/153/file) (see also [Novation Launchpad Pro MK3 Downloads](https://downloads.novationmusic.com/novation/launchpad-mk3/launchpad-pro-mk3-0)) — and save it at `refs/protocol/483.syx` (the build validates its SHA-256 and rejects any other file):
+
+```powershell
+New-Item -ItemType Directory -Force -Path refs/protocol | Out-Null
+Invoke-WebRequest -Uri "https://components.novationmusic.com/api/v2/firmwares/153/file" -OutFile "refs/protocol/483.syx"
+```
+
+```bash
+# macOS / Linux
+mkdir -p refs/protocol
+curl -fL "https://components.novationmusic.com/api/v2/firmwares/153/file" -o refs/protocol/483.syx
+```
+
+Do **not** run Python with `-O` because verification relies on assertions.
 
 ```powershell
 uv run --python 3.12 --with keystone-engine --with unicorn python -B build_v2_exp.py

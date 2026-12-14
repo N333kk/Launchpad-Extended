@@ -25,7 +25,7 @@ Formerly released as pre-releases under *ScaleBridge Native* (`v1.0.0-rc.1` / `v
 ## Notes for Upgraders & Testers
 
 - **Upgrading from RC1 / RC2?** Re-flash using the `v1.0.0` installer and select **`Launchpad Extended`** in Ableton Live → **Link, Tempo & MIDI** (`LPProMK3 MIDI` Port 3 on Windows / DAW port on macOS & Linux).
-- **Requirements**: An unmodified local copy of **Novation Pro MK3 1.2.2 (build 483)** `.syx` (`SHA-256: 35d5572942cd9a1d2d5099f4c3533ef888ac7eaffe5a832f6ad2977f2aa22a37`). Neither original nor patched firmware images are distributed.
+- **Requirements**: An unmodified local copy of **Novation Pro MK3 1.2.2 (build 483)** `.syx` (`630,829` bytes, `SHA-256: 35d5572942cd9a1d2d5099f4c3533ef888ac7eaffe5a832f6ad2977f2aa22a37`), downloadable directly from Novation's official server as [launchpadpromk3-firmware-483.syx](https://components.novationmusic.com/api/v2/firmwares/153/file) (official downloads & recovery: [Novation Launchpad Pro MK3 Downloads](https://downloads.novationmusic.com/novation/launchpad-mk3/launchpad-pro-mk3-0)). Neither original nor patched firmware images are hosted in this repository.
 - **Verification**: Hardware-tested on Launchpad Pro MK3 + Windows 11 x64 + Ableton Live 13 Beta; full 420-pair matrix and real SPI NOR flash stress tests verified in ARM Unicorn emulation; standalone EXE verified offline via `--check-only`; macOS CoreMIDI and Linux ALSA port/path handling verified via mocked CI unit tests.
 
 See [README](https://github.com/N333kk/Launchpad-Extended/blob/v1.0.0/README.md) and [FIRMWARE.md](https://github.com/N333kk/Launchpad-Extended/blob/v1.0.0/FIRMWARE.md) for setup, customization (`prefs.json`), and recovery instructions.
