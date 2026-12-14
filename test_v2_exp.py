@@ -7,7 +7,7 @@ Validates:
   ScaleRootSelectView, and ScaleTypeSelectView safety
 - Per-note / per-degree / ROLI Rainbow LED coloring in Note Mode (render + press/release)
   and Sequencer Play Area (Scale/Chromatic/Drum tracks, playing/out-of-range/dup_map)
-- Simulated LPP3_NativeLab Remote Script default COLOR_TRACK (ROLI-style track color sync),
+- Simulated Launchpad_Extended Remote Script default COLOR_TRACK (ROLI-style track color sync),
   closed-loop bidirectional Launchpad <-> Live -> ROLI sync, mode locks, and boot/reconnect
   Chromatic/Scale play-mode memory (Native, Always Scale, Always Chromatic, Remember Last)
 """
@@ -38,7 +38,7 @@ from unicorn.arm_const import (
 
 from build_v2_exp import BASE, STOCK_SYX, asm_at, build, decode_syx, load_corefw_tools
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / 'LPP3_NativeLab'))
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'Launchpad_Extended'))
 import protocol  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'tools'))
@@ -703,7 +703,7 @@ def run_suite() -> None:
     print('OK: Sequencer Play Area coloring (Scale, Chromatic, Drum preservation, dup_map, feedback) verified')
 
     # ------------------------------------------------------------------
-    # 6. Simulated LPP3_NativeLab Remote Script -> V2 Firmware integration
+    # 6. Simulated Launchpad_Extended Remote Script -> V2 Firmware integration
     # ------------------------------------------------------------------
     import types
     stub_pkg = types.ModuleType('Launchpad_Pro_MK3')
@@ -749,18 +749,18 @@ def run_suite() -> None:
     stub_mod.Launchpad_Pro_MK3 = _StubBase
     sys.modules['Launchpad_Pro_MK3'] = stub_pkg
     sys.modules['Launchpad_Pro_MK3.launchpad_pro_mk3'] = stub_mod
-    pkg_dir = Path(__file__).resolve().parent / 'LPP3_NativeLab'
+    pkg_dir = Path(__file__).resolve().parent / 'Launchpad_Extended'
     import importlib.util
     spec = importlib.util.spec_from_file_location(
-        'LPP3_NativeLab',
+        'Launchpad_Extended',
         pkg_dir / '__init__.py',
         submodule_search_locations=[str(pkg_dir)],
     )
     rs_mod = importlib.util.module_from_spec(spec)
-    sys.modules['LPP3_NativeLab'] = rs_mod
+    sys.modules['Launchpad_Extended'] = rs_mod
     spec.loader.exec_module(rs_mod)
     prefs_tmp = tempfile.TemporaryDirectory()
-    rs_mod.Native.PREFS_PATH = Path(prefs_tmp.name) / 'prefs.json'
+    rs_mod.LaunchpadExtended.PREFS_PATH = Path(prefs_tmp.name) / 'prefs.json'
 
     assert not send(protocol.encode_palette(protocol.COLOR_NATIVE))
     surface = rs_mod.create_instance(None)
@@ -829,7 +829,7 @@ def run_suite() -> None:
             exp_col = root_led if note % 12 == 0 else scale_led
             assert pa_leds[3 * pad:3 * pad + 3] == bytes([exp_col, 0, 4])
 
-    print('OK: Simulated LPP3_NativeLab ROLI-style COLOR_TRACK + Note/PlayArea 35-scale V2 playback verified')
+    print('OK: Simulated Launchpad_Extended ROLI-style COLOR_TRACK + Note/PlayArea 35-scale V2 playback verified')
 
     # ------------------------------------------------------------------
     # 7. Bidirectional Sync: Hardware TX (LPS\x04 / LPS\x05) & Closed-Loop Live -> ROLI
@@ -882,7 +882,7 @@ def run_suite() -> None:
     assert len(tx_frames) == 1 and protocol.decode_state(tx_frames[0][1]) == (5, None, (0, 1, 2, 3, 5, 6, 7, 8, 9, 11))
     assert send(bytes([240, 125, 76, 80, 83, 5, 0, 247]))  # invalid len=8 LPS\x05 rejected
 
-    # 7e. Closed-loop Launchpad <-> LPP3_NativeLab -> simulated ROLI for Live
+    # 7e. Closed-loop Launchpad <-> Launchpad_Extended -> simulated ROLI for Live
     name_to_steps = dict(sm.LIVE13_SCALES)
     roli_events = []
 

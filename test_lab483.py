@@ -2,7 +2,7 @@ from build_lab483 import *
 from unicorn import *
 from unicorn.arm_const import *
 from struct import pack,unpack
-sys.path.insert(0,str(Path("LPP3_NativeLab").resolve()))
+sys.path.insert(0,str(Path("Launchpad_Extended").resolve()))
 from protocol import encode,SCALES
 def run(binary,extended):
     u=Uc(UC_ARCH_ARM,UC_MODE_THUMB)

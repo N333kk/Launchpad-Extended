@@ -1,4 +1,4 @@
-"""Lab candidate only. Uses the official surface, not a Custom or Session layer."""
+"""Launchpad Extended — Native Ableton Live Remote Script for Novation Launchpad Pro MK3."""
 import json
 import logging
 import os
@@ -39,10 +39,10 @@ _VALID_COLOR_MODES = (COLOR_TRACK, COLOR_NATIVE, COLOR_BY_DEGREE, COLOR_BY_INTER
 
 
 def create_instance(c_instance):
-    return Native(c_instance=c_instance)
+    return LaunchpadExtended(c_instance=c_instance)
 
 
-class Native(Launchpad_Pro_MK3):
+class LaunchpadExtended(Launchpad_Pro_MK3):
     COLOR_MODE = COLOR_TRACK
     COLOR_PALETTE = None
     SYNC_MODE = SYNC_BIDIRECTIONAL
@@ -62,11 +62,16 @@ class Native(Launchpad_Pro_MK3):
         if self.PREFS_PATH is not None:
             return Path(self.PREFS_PATH)
         base = os.environ.get('APPDATA') or os.path.expanduser('~')
-        return Path(base) / 'ScaleBridge-Native' / 'prefs.json'
+        return Path(base) / 'Launchpad-Extended' / 'prefs.json'
 
     def _load_prefs(self):
         try:
             path = self._prefs_file()
+            if not path.is_file() and self.PREFS_PATH is None:
+                base = os.environ.get('APPDATA') or os.path.expanduser('~')
+                legacy = Path(base) / 'ScaleBridge-Native' / 'prefs.json'
+                if legacy.is_file():
+                    path = legacy
             if not path.is_file():
                 return
             data = json.loads(path.read_text(encoding='utf8'))
@@ -81,7 +86,7 @@ class Native(Launchpad_Pro_MK3):
             if data.get('last_scale_mode') in (0, 1):
                 self._sb_last_scale_mode = int(data['last_scale_mode'])
         except Exception:
-            logging.getLogger(__name__).exception('NativeLab prefs load skipped')
+            logging.getLogger(__name__).exception('Launchpad Extended prefs load skipped')
 
     def _save_last_scale_mode(self, mode):
         self._sb_last_scale_mode = int(mode)
@@ -101,7 +106,7 @@ class Native(Launchpad_Pro_MK3):
             tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf8')
             tmp.replace(path)
         except Exception:
-            logging.getLogger(__name__).exception('NativeLab prefs save skipped')
+            logging.getLogger(__name__).exception('Launchpad Extended prefs save skipped')
 
     def _get_live_scales(self):
         if self._sb_live_scales is not None:
@@ -123,7 +128,7 @@ class Native(Launchpad_Pro_MK3):
         self._sb_query_sent = False
         self._sb_play_mode_applied = False
         self._sb_active = True
-        logging.getLogger(__name__).info('NativeLab identified')
+        logging.getLogger(__name__).info('Launchpad Extended identified')
 
     def port_settings_changed(self):
         self._sb_active = False
@@ -152,11 +157,11 @@ class Native(Launchpad_Pro_MK3):
 
     def _handle_device_play_mode(self, scale_mode):
         self._save_last_scale_mode(scale_mode)
-        logging.getLogger(__name__).info('NativeLab RX play_mode=%s', scale_mode)
+        logging.getLogger(__name__).info('Launchpad Extended RX play_mode=%s', scale_mode)
 
     def _handle_device_state(self, root, scale_idx, intervals):
         if not self._sb_active or self.SYNC_MODE not in (SYNC_BIDIRECTIONAL, SYNC_LAUNCHPAD_MASTER):
-            logging.getLogger(__name__).info('NativeLab RX ignored (mode=%s)', self.SYNC_MODE)
+            logging.getLogger(__name__).info('Launchpad Extended RX ignored (mode=%s)', self.SYNC_MODE)
             return
         try:
             song = self.song
@@ -171,7 +176,7 @@ class Native(Launchpad_Pro_MK3):
                         song.scale_name = live_name
                 else:
                     logging.getLogger(__name__).info(
-                        'NativeLab RX root=%s scale_idx=%s (Launchpad-only scale, keeping Live scale)',
+                        'Launchpad Extended RX root=%s scale_idx=%s (Launchpad-only scale, keeping Live scale)',
                         root,
                         scale_idx,
                     )
@@ -183,13 +188,13 @@ class Native(Launchpad_Pro_MK3):
             self._sb_sent = echo_pkt
             self._sb_pending = echo_pkt
             logging.getLogger(__name__).info(
-                'NativeLab RX root=%s scale_idx=%s live_name=%s',
+                'Launchpad Extended RX root=%s scale_idx=%s live_name=%s',
                 root,
                 scale_idx,
                 live_name,
             )
         except Exception:
-            logging.getLogger(__name__).exception('NativeLab RX apply failed')
+            logging.getLogger(__name__).exception('Launchpad Extended RX apply failed')
 
     def _target_boot_play_mode(self):
         if self.PLAY_MODE == PLAY_MODE_ALWAYS_SCALE:
@@ -216,7 +221,7 @@ class Native(Launchpad_Pro_MK3):
                 if self._send_midi(palette_packet) is not False:
                     self._sb_palette_sent = palette_packet
                     logging.getLogger(__name__).info(
-                        'NativeLab TX palette mode=%s root=%s scale=%s',
+                        'Launchpad Extended TX palette mode=%s root=%s scale=%s',
                         palette_packet[6],
                         palette_packet[7],
                         palette_packet[8],
@@ -228,7 +233,7 @@ class Native(Launchpad_Pro_MK3):
                 elif self._send_midi(tuple(encode_play_mode(target_pm))) is not False:
                     self._sb_play_mode_applied = True
                     logging.getLogger(__name__).info(
-                        'NativeLab TX play_mode=%s (pref=%s)',
+                        'Launchpad Extended TX play_mode=%s (pref=%s)',
                         target_pm,
                         self.PLAY_MODE,
                     )
@@ -238,7 +243,7 @@ class Native(Launchpad_Pro_MK3):
                 if not self._sb_query_sent:
                     if self._send_midi(tuple(encode_query())) is not False:
                         self._sb_query_sent = True
-                        logging.getLogger(__name__).info('NativeLab TX query')
+                        logging.getLogger(__name__).info('Launchpad Extended TX query')
                 return
             if self._sb_rx_holdoff > 0:
                 self._sb_rx_holdoff -= 1
@@ -258,10 +263,10 @@ class Native(Launchpad_Pro_MK3):
                 if self._send_midi(packet) is not False:
                     self._sb_sent = packet
                     if packet[5] == 1:
-                        logging.getLogger(__name__).info('NativeLab TX root=%s scale=%s', packet[6], packet[7])
+                        logging.getLogger(__name__).info('Launchpad Extended TX root=%s scale=%s', packet[6], packet[7])
                     else:
                         mask = packet[7] | (packet[8] << 7)
-                        logging.getLogger(__name__).info('NativeLab TX root=%s mask=0x%03x', packet[6], mask)
+                        logging.getLogger(__name__).info('Launchpad Extended TX root=%s mask=0x%03x', packet[6], mask)
             self._sb_pending = packet
         except ValueError:
             self._sb_pending = self._sb_sent = None

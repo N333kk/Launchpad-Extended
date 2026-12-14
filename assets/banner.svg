@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="Launchpad Extended">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b101b"/>
+      <stop offset="55%" stop-color="#11192a"/>
+      <stop offset="100%" stop-color="#0f1726"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#62e5bc"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
+    </linearGradient>
+    <radialGradient id="glowMint" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#62e5bc" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#62e5bc" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowViolet" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1200" height="320" rx="18" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="318" rx="17" fill="none" stroke="#24324a" stroke-width="2"/>
+  <circle cx="240" cy="160" r="210" fill="url(#glowViolet)"/>
+  <circle cx="960" cy="150" r="240" fill="url(#glowMint)"/>
+
+  <!-- 8x8 stylized Launchpad Pro MK3 hardware grid on the right -->
+  <g transform="translate(835, 36)">
+    <rect x="0" y="0" width="248" height="248" rx="16" fill="#090d16" stroke="#2b3a55" stroke-width="2"/>
+    <g transform="translate(18, 18)">
+      <!-- Row 0 -->
+      <rect x="0" y="0" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <rect x="27" y="0" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <rect x="54" y="0" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="81" y="0" width="22" height="22" rx="4" fill="#24334d"/>
+      <rect x="108" y="0" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <rect x="135" y="0" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <rect x="162" y="0" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="189" y="0" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <!-- Row 1 -->
+      <rect x="0" y="27" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <rect x="27" y="27" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="54" y="27" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <rect x="81" y="27" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <rect x="108" y="27" width="22" height="22" rx="4" fill="#24334d"/>
+      <rect x="135" y="27" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="162" y="27" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <rect x="189" y="27" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <!-- Row 2 -->
+      <rect x="0" y="54" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="27" y="54" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <rect x="54" y="54" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <rect x="81" y="54" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="108" y="54" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <rect x="135" y="54" width="22" height="22" rx="4" fill="#24334d"/>
+      <rect x="162" y="54" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <rect x="189" y="54" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <!-- Row 3 -->
+      <rect x="0" y="81" width="22" height="22" rx="4" fill="#24334d"/>
+      <rect x="27" y="81" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <rect x="54" y="81" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="81" y="81" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <rect x="108" y="81" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <rect x="135" y="81" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="162" y="81" width="22" height="22" rx="4" fill="#24334d"/>
+      <rect x="189" y="81" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <!-- Row 4 -->
+      <rect x="0" y="108" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <rect x="27" y="108" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <rect x="54" y="108" width="22" height="22" rx="4" fill="#24334d"/>
+      <rect x="81" y="108" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="108" y="108" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <rect x="135" y="108" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <rect x="162" y="108" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="189" y="108" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <!-- Row 5 -->
+      <rect x="0" y="135" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <rect x="27" y="135" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="54" y="135" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <rect x="81" y="135" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <rect x="108" y="135" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="135" y="135" width="22" height="22" rx="4" fill="#24334d"/>
+      <rect x="162" y="135" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <rect x="189" y="135" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <!-- Row 6 -->
+      <rect x="0" y="162" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="27" y="162" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <rect x="54" y="162" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <rect x="81" y="162" width="22" height="22" rx="4" fill="#24334d"/>
+      <rect x="108" y="162" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="135" y="162" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <rect x="162" y="162" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <rect x="189" y="162" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <!-- Row 7 -->
+      <rect x="0" y="189" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <rect x="27" y="189" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="54" y="189" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <rect x="81" y="189" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="108" y="189" width="22" height="22" rx="4" fill="#8b5cf6"/>
+      <rect x="135" y="189" width="22" height="22" rx="4" fill="#38bdf8"/>
+      <rect x="162" y="189" width="22" height="22" rx="4" fill="#62e5bc"/>
+      <rect x="189" y="189" width="22" height="22" rx="4" fill="#8b5cf6"/>
+    </g>
+  </g>
+
+  <!-- Title & Pill -->
+  <rect x="64" y="54" width="290" height="28" rx="14" fill="#162235" stroke="#2d4160" stroke-width="1"/>
+  <text x="209" y="72" text-anchor="middle" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.4" fill="#62e5bc">NOVATION LAUNCHPAD PRO MK3  ·  v1.0.0</text>
+
+  <text x="64" y="142" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="58" font-weight="800" fill="#f1f5ff">Launchpad Extended</text>
+  <rect x="64" y="162" width="160" height="4" rx="2" fill="url(#accent)"/>
+
+  <text x="64" y="205" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="21" font-weight="500" fill="#cbd5e1">Native Ableton Live scale sync across Note, Chord &amp; Sequencer</text>
+  <text x="64" y="242" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#94a3b8">All 35 Live 13 Scales  ·  ROLI-Style LEDs  ·  Bidirectional Sync  ·  On-Device Flash Memory</text>
+</svg>

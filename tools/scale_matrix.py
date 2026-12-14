@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'LPP3_NativeLab'))
+sys.path.insert(0, str(ROOT / 'Launchpad_Extended'))
 from protocol import SCALES as NATIVE_SCALES  # noqa: E402
 
 # Ordered list matching Live.Song.get_all_scales_ordered() in Live 13.0b26.

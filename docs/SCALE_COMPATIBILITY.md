@@ -73,9 +73,9 @@ Generated reproducibly from [`tools/scale_matrix.py`](../tools/scale_matrix.py).
 
 ## 4. Architectural Separation of Limitations
 
-### 4.1 Remote Script (`LPP3_NativeLab`)
+### 4.1 Remote Script (`Launchpad_Extended`)
 
-- **Current state**: `LPP3_NativeLab/__init__.py` reads `song.root_note`, `song.scale_intervals`, and `song.scale_mode`, waits for two identical `update_display()` ticks, and calls `protocol.encode()`, which performs an exact lookup in the 16-entry `SCALES` dictionary (`LPP3_NativeLab/protocol.py`). On miss, it catches `ValueError` and transmits nothing.
+- **Baseline state**: Originally read `song.root_note`, `song.scale_intervals`, and `song.scale_mode`, waited for two identical `update_display()` ticks, and called `protocol.encode()`, which only matched the 16 stock patterns in `protocol.py`. With the V2 custom-scale engine (`LPS\x02`), `Launchpad_Extended` now supports all 35 Live 13 scales cleanly.
 - **Limitation**: Purely a lookup restriction in Python; Live 13 already exposes arbitrary `song.scale_intervals` tuples for all 35 scales. Extending the host encoder to emit a 12-bit pitch-class mask is trivial and backward-compatible.
 
 ### 4.2 Current SysEx Protocol (`LPS\x01`)

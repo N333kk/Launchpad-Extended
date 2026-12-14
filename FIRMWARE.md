@@ -1,64 +1,56 @@
-# Firmware build and recovery
+# Firmware Build & Recovery
 
-For experienced testers with a Launchpad Pro MK3 only. A complete image is
-generated locally using a separately obtained, unmodified Novation build 483
-file. Do not upload either image. This is not an official firmware update.
+For testers and contributors using a **Novation Launchpad Pro MK3**. A complete `.syx` firmware image is generated strictly on your local machine from your separately obtained, unmodified Novation `1.2.2` build `483` firmware file. Neither image is distributed or uploaded by this project.
 
-## Reproduce the RC1 image
+## Reproduce the v1.0.0 Image
 
-From the repository root, using Git, uv and Python 3.12:
+From the repository root using Git, [uv](https://docs.astral.sh/uv/), and Python 3.12:
 
-~~~powershell
+```powershell
 git clone https://github.com/anthonyhfm/launchpad-core-firmware.git refs/corefw
 git -C refs/corefw checkout 9fdc7bc54abac5e450be3cc5555b65b6522055e3
-~~~
+```
 
-Place your own factory file in refs/protocol/483.syx. The build rejects
-other input. Do not use optimized Python (-O); validation relies on assertions.
+Place your unmodified factory build 483 firmware at `refs/protocol/483.syx` (the build validates its SHA-256 and rejects any other file). Do **not** run Python with `-O` because verification relies on assertions.
 
-~~~powershell
-uv run --python 3.12 --with keystone-engine --with unicorn python -B build_lab483.py
-uv run --python 3.12 --with keystone-engine --with unicorn python -B test_lab483.py
-~~~
+```powershell
+uv run --python 3.12 --with keystone-engine --with unicorn python -B build_v2_exp.py
+uv run --python 3.12 --with keystone-engine --with unicorn python -B test_v2_exp.py
+```
 
 | File | Expected SHA-256 |
 | --- | --- |
-| refs/protocol/483.syx | 35d5572942cd9a1d2d5099f4c3533ef888ac7eaffe5a832f6ad2977f2aa22a37 |
-| Lab483/ScaleBridge-ProMK3-483-LAB.syx | 98f40ecb67dfbff88cb341a1a05b934b6f9aad6a7342bb89190cec7003abd2f5 |
+| `refs/protocol/483.syx` | `35d5572942cd9a1d2d5099f4c3533ef888ac7eaffe5a832f6ad2977f2aa22a37` |
+| `Lab483/ScaleBridge-ProMK3-483-V2-EXP.syx` | `db1b79340d23e7681187c85f0b1339993a8618709a7b81cd049c4bfe67961734` |
 
-Both images report build 483. Do not identify them by version number alone.
-The test reopens the generated image and exercises selected initialization
-and receive paths with simulated memory and allocation, 192 root/scale pairs
-and repeats. It does not emulate a full boot, USB, scheduling or recovery.
+Both images still identify themselves as build `483`; distinguish them by SHA-256 or protocol (`LPS\x01..07`) response rather than firmware version number alone. `test_v2_exp.py` verifies all `420` root × Live 13 scale pairs, LED coloring, bidirectional SysEx, and the real build `483` `NAFFS` filesystem over a strict 16 MB SPI NOR model, though emulation is still no substitute for hardware power-cycle checks.
 
-## Hardware
+To install from source interactively on **Windows, macOS, or Linux**:
 
-Use the guided wizard in [README.md](README.md) for a supervised install. Both gui.py and the optional install.py wizard require explicit confirmation before sending firmware. The manual build and emulator tests above never send MIDI. If a transfer fails, keep USB power stable, record the error and do not retry during an active transfer.
+```bash
+uv run --python 3.12 --script gui.py
+# or headless CLI:
+uv run --python 3.12 --script install.py
+```
 
-For factory recovery consult [Novation Components firmware reinstall](https://support.novationmusic.com/hc/en-gb/articles/360002211360-Updating-firmware-using-Novation-Components).
-The tester observed the Reinstall firmware option in bootloader mode but did
-not perform a recovery. A local file backup cannot guarantee hardware recovery.
+## Hardware Flashing & Recovery
 
+Use the guided GUI wizard (`Launchpad-Extended-Windows-x64.exe` on Windows or `uv run --script gui.py` on macOS/Linux) for a supervised install. Both `gui.py` and `install.py` require explicit confirmation before sending any SysEx frames, and `--check-only` / unit tests never open MIDI ports.
 
+If a transfer is interrupted, keep USB power stable, record any error details, and do not retry blindly during a partial write. To restore stock Novation firmware, enter Bootloader mode (hold **Setup** while connecting USB) and use [Novation Components Firmware Reinstall](https://support.novationmusic.com/hc/en-gb/articles/360002211360-Updating-firmware-using-Novation-Components). Hardware observation confirmed the *Reinstall firmware* flow appears in Components while in Bootloader mode, though recovery from an intentionally bricked flash state was not performed.
 
-## Windows GUI build (maintainers only)
+## Windows Portable GUI Build (Maintainers Only)
 
-End users need only the EXE. For a build from source, first follow the
-RC1 image reproduction steps above. On Windows x64, from the repository root:
+End users on Windows only need the compiled EXE. To build `dist/Launchpad-Extended-Windows-x64.exe` from verified inputs:
 
-~~~powershell
-uv run --python 3.12 --with pyinstaller==6.22.3 --with mido==1.3.3 --with python-rtmidi==1.5.8 python build_gui.py refs/protocol/483.syx Lab483/ScaleBridge-ProMK3-483-LAB.syx
-uv run --python 3.12 --with mido==1.3.3 --with python-rtmidi==1.5.8 python -B -m unittest test_gui test_wizard
-~~~
+```powershell
+uv run --python 3.12 --with pyinstaller --with mido==1.3.3 --with python-rtmidi==1.5.8 python -B build_gui.py refs/protocol/483.syx Lab483/ScaleBridge-ProMK3-483-V2-EXP.syx
+uv run --python 3.12 --with mido==1.3.3 --with python-rtmidi==1.5.8 python -B -m unittest test_gui test_wizard test_scale_matrix
+```
 
-The build checks both hashes before deriving a sparse set of byte changes.
-PyInstaller bundles those differences, the Remote Script, runtime and MIDI
-dependencies. Neither complete image is packaged. The EXE verifies the input
-and the generated output against the hashes above. No online tools are fetched
-by the GUI. A local smoke test opens no MIDI ports and uses a temporary library.
-Specify a new, non-existing report path:
+The builder checks both hashes, computes a sparse XOR delta (`changes.dat`), and bundles only the delta, icons, license notices, and `Launchpad_Extended/`. Run the standalone smoke check from a clean directory (with `PATH` stripped of Python and `uv` if testing zero-dependency portability):
 
-~~~powershell
-Start-Process -Wait -FilePath .\dist\ScaleBridge-Native-Windows-x64.exe -ArgumentList '--check-only refs/protocol/483.syx check-report.txt'
+```powershell
+Start-Process -Wait -FilePath .\dist\Launchpad-Extended-Windows-x64.exe -ArgumentList '--check-only refs\protocol\483.syx check-report.txt'
 Get-Content .\check-report.txt
-~~~
+```
