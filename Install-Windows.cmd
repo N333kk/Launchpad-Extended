@@ -7,5 +7,5 @@ if errorlevel 1 (
   exit /b 1
 )
 set PYTHONIOENCODING=utf-8
-uv run --python 3.12 --script install.py
+uv run --python 3.12 --script gui.py
 pause
