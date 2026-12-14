@@ -86,7 +86,7 @@ def assemble_v2(start_offset: int) -> tuple[bytes, dict[str, int]]:
         'sb_pa_idle_color', 'sb_pa_apply_led',
         'sb_tx_state', 'sb_manual_notify_tx',
         'sb_boot_restore_note_settings', 'sb_note_settings_notify_tx', 'sb_tx_play_mode',
-        'sb_persist_note_settings',
+        'sb_persist_all',
     ]
     probe_src = '\n'.join(cleaned_lines + ['.align 2'] + [f'.word {name}' for name in export_names])
     full_bytes = asm_at(probe_src, start_offset)
@@ -130,9 +130,9 @@ def build(out_path: Path | None = None) -> tuple[Path, bytes, dict[str, int]]:
     assert image[START:START + len(code)] == b'\xff' * len(code)
     image[START:START + len(code)] = code
 
-    # 1. Boot adapter allocation 8 -> 96 bytes (+0x40..+0x4f TX buffer, +0x50..+0x5f NAFFS ping-pong) and init hook
+    # 1. Boot adapter allocation 8 -> 128 bytes (+0x40..+0x4f TX/boot scratch, +0x50..+0x5f cache, +0x60..+0x7f NAFFS ping-pong) and init hook
     assert image[0x4D04E:0x4D050] == asm_at('movs r0, #8', 0x4D04E)
-    patch(0x4D04E, 'movs r0, #96', 2)
+    patch(0x4D04E, 'movs r0, #128', 2)
     assert image[0x4D060:0x4D064] == asm_at('bl 0x0805eada', 0x4D060)
     patch(0x4D060, branch_to(0x4D060, offs['sb_init']), 4)
 

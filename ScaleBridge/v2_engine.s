@@ -13,29 +13,12 @@ sb_init:
     str.w r3, [r4, #0x10c]
     str r2, [r0, #16]
     str r4, [r0, #12]
-    str r3, [r0, #0x14]
-    str r3, [r0, #0x18]
-    str r3, [r0, #0x1c]
-    str r3, [r0, #0x20]
-    str r3, [r0, #0x24]
-    str r3, [r0, #0x28]
-    str r3, [r0, #0x2c]
-    str r3, [r0, #0x30]
-    str r3, [r0, #0x34]
-    str r3, [r0, #0x38]
-    str r3, [r0, #0x3c]
-    str r3, [r0, #0x40]
-    str r3, [r0, #0x44]
-    str r3, [r0, #0x48]
-    str r3, [r0, #0x4c]
-    str r3, [r0, #0x50]
-    str r3, [r0, #0x54]
-    str r3, [r0, #0x58]
-    str r3, [r0, #0x5c]
-    movs r3, #0xff
-    strb.w r3, [r0, #0x3c]       @ persisted_scale_mode = 0xFF (not loaded yet)
-    strb.w r3, [r0, #0x3e]       @ persisted_scale_overlap = 0xFF
-    strb.w r3, [r0, #0x3f]       @ persisted_chrom_overlap = 0xFF
+    movs r1, #0x14
+sb_init_zero:
+    str r3, [r0, r1]
+    adds r1, #4
+    cmp r1, #0x80
+    bne sb_init_zero
     adr r3, sb_methods
     str r3, [r0, #8]
     adds r2, r0, #8
@@ -422,6 +405,13 @@ sb_publish:
     mov r0, r5
     ldr r3, [r6, #8]
     blx r3
+    ldrb r0, [r4, #5]
+    cmp r0, #1
+    beq sb_pub_persist
+    cmp r0, #2
+    bne sb_done_ok
+sb_pub_persist:
+    bl sb_persist_all
 sb_done_ok:
     movs r0, #1
     b sb_finish
@@ -937,6 +927,7 @@ sb_manual_notify_tx:
     mov r4, r0
     ldr r3, sb_tx_notify_fn
     blx r3
+    bl sb_persist_all
     mov r0, r4
     bl sb_tx_state
     pop {r4, pc}
@@ -1037,22 +1028,26 @@ sb_vo_bad:
     bx lr
 
 sb_boot_restore_note_settings:
-    push {r4, r5, r6, r7, r8, lr}
+    push {r4, r5, r6, r7, r8, r9, r10, lr}
     sub sp, #8
     mov r4, r0                   @ r4 = note_settings*
-    cbz r4, sb_brns_done
+    cmp r4, #0
+    beq.w sb_brns_done
     bl sb_get_sb
     mov r5, r0
-    cbz r5, sb_brns_notify
+    cmp r5, #0
+    beq.w sb_brns_notify
     str r4, [r5, #0x38]
-    @ Check NAFFS record size (type=0x53, index=0)
+    @ Check NAFFS record size (type=0x53, index=0): supports v3 (12 B) and legacy v2 (8 B)
     movs r0, #0x53
     movs r1, #0
     ldr r3, sb_naffs_size_fn
     blx r3
+    cmp r0, #12
+    beq sb_brns_v3
     cmp r0, #8
-    bne sb_brns_notify
-    @ Read 8-byte v2 record into [sb + 0x50]
+    bne.w sb_brns_notify
+sb_brns_v2:
     adds r6, r5, #0x50
     movs r0, #8
     str r0, [sp]
@@ -1062,38 +1057,38 @@ sb_boot_restore_note_settings:
     mov r3, r6
     ldr.w ip, sb_naffs_read_fn
     blx ip
-    cbnz r0, sb_brns_notify
+    cmp r0, #0
+    bne.w sb_brns_notify
     ldrb r0, [r6]
     cmp r0, #0x53
-    bne sb_brns_notify
+    bne.w sb_brns_notify
     ldrb r0, [r6, #1]
     cmp r0, #0x42
-    bne sb_brns_notify
+    bne.w sb_brns_notify
     ldrb r0, [r6, #2]
     cmp r0, #2
-    bne sb_brns_notify
+    bne.w sb_brns_notify
     ldrb r7, [r6, #4]            @ r7 = scale_overlap
     ldrb.w r8, [r6, #5]          @ r8 = chrom_overlap
     ldrb r6, [r6, #3]            @ r6 = scale_mode
     cmp r6, #1
-    bhi sb_brns_notify
+    bhi.w sb_brns_notify
     mov r0, r7
     bl sb_valid_overlap
-    cbz r0, sb_brns_notify
+    cmp r0, #0
+    beq.w sb_brns_notify
     mov r0, r8
     bl sb_valid_overlap
-    cbz r0, sb_brns_notify
+    cmp r0, #0
+    beq.w sb_brns_notify
     adds r0, r5, #0x50
     ldrb r0, [r0, #7]
     eor r1, r6, #0xb6
     eors r1, r7
     eor r1, r1, r8
     cmp r0, r1
-    bne sb_brns_notify
-    strb.w r6, [r5, #0x3c]       @ cache persisted_scale_mode
-    strb.w r7, [r5, #0x3e]       @ cache persisted_scale_overlap
-    strb.w r8, [r5, #0x3f]       @ cache persisted_chrom_overlap
-    @ Mutate props 1..3 in staging bank before Model::notify commits to active bank
+    bne.w sb_brns_notify
+    @ Apply v2 play_mode + overlaps; leave naffs_cache_valid=0 so next change upgrades to v3
     mov r0, r4
     movs r1, #1
     ldr r3, sb_ns_mutate_fn
@@ -1109,17 +1104,175 @@ sb_boot_restore_note_settings:
     ldr r3, sb_ns_mutate_fn
     blx r3
     strb.w r8, [r0]
+    b.w sb_brns_notify
+sb_brns_v3:
+    @ Read 12-byte v3 record directly into cache [sb+0x50..+0x5b]
+    adds r6, r5, #0x50
+    movs r0, #12
+    str r0, [sp]
+    movs r0, #0x53
+    movs r1, #0
+    movs r2, #0
+    mov r3, r6
+    ldr.w ip, sb_naffs_read_fn
+    blx ip
+    cmp r0, #0
+    bne.w sb_brns_notify
+    ldrb r0, [r6]
+    cmp r0, #0x53
+    bne.w sb_brns_notify
+    ldrb r0, [r6, #1]
+    cmp r0, #0x42
+    bne.w sb_brns_notify
+    ldrb r0, [r6, #2]
+    cmp r0, #3
+    bne.w sb_brns_notify
+    movs r1, #0xb6
+    movs r2, #3
+sb_brns_v3_csum:
+    ldrb r0, [r6, r2]
+    eors r1, r0
+    adds r2, #1
+    cmp r2, #11
+    bne sb_brns_v3_csum
+    ldrb r0, [r6, #11]
+    cmp r0, r1
+    bne.w sb_brns_notify
+    ldrb r7, [r6, #3]            @ scale_mode
+    cmp r7, #1
+    bhi.w sb_brns_notify
+    ldrb.w r8, [r6, #4]          @ scale_overlap
+    mov r0, r8
+    bl sb_valid_overlap
+    cmp r0, #0
+    beq.w sb_brns_notify
+    ldrb.w r9, [r6, #5]          @ chrom_overlap
+    mov r0, r9
+    bl sb_valid_overlap
+    cmp r0, #0
+    beq.w sb_brns_notify
+    ldrb r0, [r6, #6]            @ root
+    cmp r0, #11
+    bhi.w sb_brns_notify
+    ldrb r1, [r6, #7]            @ custom_active
+    cmp r1, #1
+    bhi.w sb_brns_notify
+    cmp r1, #0
+    bne sb_brns_v3_chk_custom
+    ldrb r0, [r6, #8]            @ native scale_idx 0..15
+    cmp r0, #15
+    bhi.w sb_brns_notify
+    ldrb r0, [r6, #9]
+    cmp r0, #0
+    bne.w sb_brns_notify
+    ldrb r0, [r6, #10]
+    cmp r0, #0
+    bne.w sb_brns_notify
+    b sb_brns_v3_apply_ns
+sb_brns_v3_chk_custom:
+    ldrb r0, [r6, #8]
+    cmp r0, #0
+    bne.w sb_brns_notify
+    ldrb r0, [r6, #9]            @ mask_lo must include root (bit 0)
+    tst r0, #1
+    beq.w sb_brns_notify
+    ldrb r0, [r6, #10]
+    cmp r0, #0x0f
+    bhi.w sb_brns_notify
+sb_brns_v3_apply_ns:
+    mov r0, r4
+    movs r1, #1
+    ldr r3, sb_ns_mutate_fn
+    blx r3
+    strb r7, [r0]
+    mov r0, r4
+    movs r1, #2
+    ldr r3, sb_ns_mutate_fn
+    blx r3
+    strb.w r8, [r0]
+    mov r0, r4
+    movs r1, #3
+    ldr r3, sb_ns_mutate_fn
+    blx r3
+    strb.w r9, [r0]
+    mov r0, r4
+    ldr r3, sb_tx_notify_fn
+    blx r3
+    @ Restore root & scale via synthetic LPS\x01/LPS\x02 if ScaleController is bound
+    ldr r0, [r5, #0x0c]          @ app*
+    cmp r0, #0
+    beq.w sb_brns_done
+    ldr.w r0, [r0, #0x10c]       @ ScaleController*
+    cmp r0, #0
+    beq.w sb_brns_done
+    ldr r1, [r0, #8]             @ bound
+    cmp r1, #0
+    beq.w sb_brns_done
+    ldr.w r10, [r0, #4]          @ scale_model*
+    cmp r10, #0
+    beq.w sb_brns_done
+    @ Populate cache before sb_handle_sysex -> sb_publish -> sb_persist_all avoids boot flash write
+    movs r0, #1
+    strb.w r0, [r5, #0x3c]
+    add.w r2, r5, #0x40
+    movs r0, #240
+    strb r0, [r2]
+    movs r0, #125
+    strb r0, [r2, #1]
+    movs r0, #76
+    strb r0, [r2, #2]
+    movs r0, #80
+    strb r0, [r2, #3]
+    movs r0, #83
+    strb r0, [r2, #4]
+    ldrb r3, [r6, #6]            @ root
+    strb r3, [r2, #6]
+    ldrb r0, [r6, #7]            @ custom_active
+    cmp r0, #0
+    bne sb_brns_v3_syx_custom
+    movs r0, #1
+    strb r0, [r2, #5]
+    ldrb r0, [r6, #8]            @ scale_idx
+    strb r0, [r2, #7]
+    movs r0, #247
+    strb r0, [r2, #8]
+    mov r0, r2
+    movs r1, #9
+    b sb_brns_v3_syx_go
+sb_brns_v3_syx_custom:
+    movs r0, #2
+    strb r0, [r2, #5]
+    ldrb r0, [r6, #9]            @ mask_lo
+    ldrb r1, [r6, #10]           @ mask_hi
+    orr.w r0, r0, r1, lsl #8     @ mask12
+    and r1, r0, #0x7f
+    strb r1, [r2, #7]
+    ubfx r1, r0, #7, #5
+    strb r1, [r2, #8]
+    movs r0, #247
+    strb r0, [r2, #9]
+    mov r0, r2
+    movs r1, #10
+sb_brns_v3_syx_go:
+    mov r2, r10
+    mov r3, r5
+    bl sb_handle_sysex
+    cmp r0, #0
+    bne.w sb_brns_done
+    movs r0, #0
+    strb.w r0, [r5, #0x3c]       @ clear cache if synthetic custom mask rejected
+    b sb_brns_done
 sb_brns_notify:
     mov r0, r4
     ldr r3, sb_tx_notify_fn
     blx r3
 sb_brns_done:
     add sp, #8
-    pop {r4, r5, r6, r7, r8, pc}
+    pop {r4, r5, r6, r7, r8, r9, r10, pc}
 
 @ ----------------------------------------------------------------------------
 @ Manual NoteSettingsView::onPress notify wrapper (0x2e524):
-@ Calls stock Model::notify(0x08014267), persists Chromatic/Scale & Overlap to NAFFS if changed,
+@ Calls stock Model::notify(0x08014267), persists full v3 state if changed,
 @ and sends 8-byte LPS\x07 play mode.
 @ ----------------------------------------------------------------------------
 sb_note_settings_notify_tx:
@@ -1127,84 +1280,153 @@ sb_note_settings_notify_tx:
     mov r4, r0
     ldr r3, sb_tx_notify_fn
     blx r3
-    mov r0, r4
-    bl sb_persist_note_settings
+    bl sb_persist_all
     mov r0, r4
     bl sb_tx_play_mode
     pop {r4, pc}
 
 @ ----------------------------------------------------------------------------
-@ sb_persist_note_settings(r0=note_settings*):
-@   Deduplicates (scale_mode, scale_overlap, chrom_overlap) against [sb+0x3c/3e/3f]
-@   and enqueues an 8-byte v2 write to NAFFS (type=0x53, index=0) via 0x42e34 (cb=NULL).
+@ sb_persist_all():
+@   Reads active NoteSettings (props 1..3) + ScaleModel/sideband (root, custom/scale, mask12),
+@   deduplicates against cached 12-byte v3 record at [sb+0x50..+0x5b] ([sb+0x3c]=valid),
+@   and enqueues a 12-byte NAFFS write (type=0x53, index=0) via 0x42e34 (cb=NULL).
 @ ----------------------------------------------------------------------------
-sb_persist_note_settings:
+sb_persist_all:
     push {r4, r5, r6, r7, r8, lr}
-    sub sp, #16
-    mov r4, r0
+    sub sp, #24
     bl sb_get_sb
-    mov r5, r0
-    cbz r5, sb_pns_done
-    mov r0, r4
+    mov r4, r0                   @ r4 = sb
+    cmp r4, #0
+    beq.w sb_pall_done
+    ldr r5, [r4, #0x38]          @ r5 = note_settings_model*
+    cmp r5, #0
+    beq.w sb_pall_done
+    ldr r0, [r4, #0x0c]          @ app*
+    cmp r0, #0
+    beq.w sb_pall_done
+    ldr.w r0, [r0, #0x10c]       @ ScaleController*
+    cmp r0, #0
+    beq.w sb_pall_done
+    ldr r1, [r0, #8]             @ bound
+    cmp r1, #0
+    beq.w sb_pall_done
+    ldr r6, [r0, #4]             @ r6 = scale_model*
+    cmp r6, #0
+    beq.w sb_pall_done
+    add r7, sp, #12              @ r7 = candidate v3 record[12]
+    mov r0, r5
     movs r1, #1
     ldr r3, sb_tx_get_prop
     blx r3
-    ldrb r6, [r0]
-    and r6, r6, #1               @ r6 = scale_mode
-    mov r0, r4
+    ldrb r0, [r0]
+    and r0, r0, #1
+    strb r0, [r7, #3]            @ scale_mode
+    mov r0, r5
     movs r1, #2
     ldr r3, sb_tx_get_prop
     blx r3
-    ldrb r7, [r0]                @ r7 = scale_overlap
-    mov r0, r4
+    ldrb r0, [r0]
+    strb r0, [r7, #4]            @ scale_overlap
+    mov r0, r5
     movs r1, #3
     ldr r3, sb_tx_get_prop
     blx r3
-    ldrb.w r8, [r0]              @ r8 = chrom_overlap
-    ldrb.w r0, [r5, #0x3c]
-    cmp r0, r6
-    bne sb_pns_write
-    ldrb.w r0, [r5, #0x3e]
-    cmp r0, r7
-    bne sb_pns_write
-    ldrb.w r0, [r5, #0x3f]
-    cmp r0, r8
-    beq sb_pns_done
-sb_pns_write:
-    strb.w r6, [r5, #0x3c]
-    strb.w r7, [r5, #0x3e]
-    strb.w r8, [r5, #0x3f]
-    ldrb.w r2, [r5, #0x3d]
-    eor r2, r2, #1
-    and r2, r2, #1
-    strb.w r2, [r5, #0x3d]
-    lsls r2, r2, #3
-    adds r2, r2, #0x50
-    adds r2, r5, r2
-    movs r1, #0x53
-    strb r1, [r2]
-    movs r1, #0x42
-    strb r1, [r2, #1]
-    movs r1, #2
-    strb r1, [r2, #2]
-    strb r6, [r2, #3]
-    strb r7, [r2, #4]
-    strb.w r8, [r2, #5]
+    ldrb r0, [r0]
+    strb r0, [r7, #5]            @ chrom_overlap
+    mov r0, r6
     movs r1, #0
-    strb r1, [r2, #6]
-    eor r3, r6, #0xb6
-    eors r3, r7
-    eor r3, r3, r8
-    strb r3, [r2, #7]
-    str r1, [sp]
-    str r1, [sp, #4]
-    str r1, [sp, #8]
+    ldr r3, sb_tx_get_prop
+    blx r3
+    ldrb r0, [r0]
+    cmp r0, #11
+    bhi.w sb_pall_done
+    strb r0, [r7, #6]            @ root
+    ldrb.w r0, [r4, #0x14]       @ custom_active
+    and r0, r0, #1
+    strb r0, [r7, #7]
+    cmp r0, #0
+    bne sb_pall_custom
+    mov r0, r6
+    movs r1, #1
+    ldr r3, sb_tx_get_prop
+    blx r3
+    ldrb r0, [r0]
+    and r0, r0, #0x0f
+    strb r0, [r7, #8]            @ scale_idx
+    movs r0, #0
+    strb r0, [r7, #9]            @ mask_lo = 0
+    strb r0, [r7, #10]           @ mask_hi = 0
+    b sb_pall_build
+sb_pall_custom:
+    movs r0, #0
+    strb r0, [r7, #8]            @ scale_idx = 0 (canonical for custom scale)
+    ldrh.w r0, [r4, #0x16]       @ mask13
+    and r1, r0, #0xff
+    strb r1, [r7, #9]            @ mask_lo
+    ubfx r1, r0, #8, #4
+    strb r1, [r7, #10]           @ mask_hi
+sb_pall_build:
     movs r0, #0x53
-    movs r3, #8
-    ldr r6, sb_naffs_write_fn
-    blx r6
-sb_pns_done:
-    add sp, #16
+    strb r0, [r7]
+    movs r0, #0x42
+    strb r0, [r7, #1]
+    movs r0, #3
+    strb r0, [r7, #2]
+    movs r1, #0xb6
+    movs r2, #3
+sb_pall_csum:
+    ldrb r0, [r7, r2]
+    eors r1, r0
+    adds r2, #1
+    cmp r2, #11
+    bne sb_pall_csum
+    strb r1, [r7, #11]
+    @ Deduplicate against [sb+0x3c] and [sb+0x50..+0x5b]
+    ldrb.w r0, [r4, #0x3c]
+    cmp r0, #0
+    beq sb_pall_write
+    add.w r5, r4, #0x50
+    movs r2, #0
+sb_pall_cmp:
+    ldrb r0, [r7, r2]
+    ldrb r1, [r5, r2]
+    cmp r0, r1
+    bne sb_pall_write
+    adds r2, #1
+    cmp r2, #12
+    bne sb_pall_cmp
+    b.w sb_pall_done
+sb_pall_write:
+    movs r0, #1
+    strb.w r0, [r4, #0x3c]       @ naffs_cache_valid = 1
+    add.w r5, r4, #0x50          @ update cache
+    ldrb.w r6, [r4, #0x3d]
+    eor r6, r6, #1
+    and r6, r6, #1
+    strb.w r6, [r4, #0x3d]
+    lsls r6, r6, #4
+    adds r6, #0x60
+    add r6, r4                   @ r6 = [sb+0x60] or [sb+0x70]
+    movs r2, #0
+sb_pall_copy:
+    ldrb r0, [r7, r2]
+    strb r0, [r5, r2]
+    strb r0, [r6, r2]
+    adds r2, #1
+    cmp r2, #12
+    bne sb_pall_copy
+    movs r0, #0
+    str r0, [sp]
+    str r0, [sp, #4]
+    str r0, [sp, #8]
+    movs r0, #0x53
+    movs r1, #0
+    mov r2, r6
+    movs r3, #12
+    ldr.w r8, sb_naffs_write_fn
+    blx r8
+sb_pall_done:
+    add sp, #24
     pop {r4, r5, r6, r7, r8, pc}
 
 .align 2

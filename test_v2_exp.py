@@ -224,8 +224,8 @@ def run_suite() -> None:
     sb_ptr = word(ram + 0x7C0)
     assert sb_ptr == word(app + 0x28) and sb_ptr != 0
     assert word(app + 0x10C) == 0
-    # +0x14..+0x3b (40B zeros), +0x3c=0xFF, +0x3d=0x00, +0x3e=0xFF, +0x3f=0xFF, +0x40..+0x5f (32B zeros)
-    assert u.mem_read(sb_ptr + 0x14, 76) == (b'\x00' * 40) + b'\xff\x00\xff\xff' + (b'\x00' * 32)
+    # +0x14..+0x7f (108B zeros): custom fields, note_settings*, naffs cache/ping-pong all zeroed at init
+    assert u.mem_read(sb_ptr + 0x14, 108) == b'\x00' * 108
     u.mem_write(ram + 0xE940, b'\x01')
 
     pkt_d_maj = protocol.encode_v1(2, (0, 2, 4, 5, 7, 9, 11))
@@ -267,7 +267,7 @@ def run_suite() -> None:
     run_boot_proj_load()
     assert word(sb_ptr + 0x38) == note_settings
     assert word(note_settings + 8) == 0
-    assert u.mem_read(sb_ptr + 0x3C, 4) == b'\xff\x00\xff\xff'
+    assert u.mem_read(sb_ptr + 0x3C, 4) == b'\x00' * 4
     assert u.mem_read(execute(0x437E, 0x6FFF0, note_settings, 1), 1)[0] == 0  # Project 1 Chromatic
     assert u.mem_read(execute(0x437E, 0x6FFF0, note_settings, 2), 1)[0] == 3  # Project 1 Scale Overlap
     assert u.mem_read(execute(0x437E, 0x6FFF0, note_settings, 3), 1)[0] == 3  # Project 1 Chrom Overlap
@@ -1045,98 +1045,179 @@ def run_suite() -> None:
     assert send(bytes([240, 125, 76, 80, 83, 6, 2, 247]))  # invalid mode=2 rejected
     assert send(bytes([240, 125, 76, 80, 83, 6, 247]))     # invalid len=7 rejected
 
-    # 8c. Manual NoteSettingsView::onPress toggles save v2 record (mode, scale_overlap, chrom_overlap)
+    # 8c. v3 persistence: saves Play Mode, Overlaps, Root, and Native/Custom Scale (from both hardware & Live)
     ns_view = ram + 0x16000
     put(ns_view + 0xC, note_settings)
+    # Normalize musical state to C Major before clearing mocked NAFFS store
+    assert not send(protocol.encode_v1(0, (0, 2, 4, 5, 7, 9, 11)))
     naffs_store.clear()
     naffs_writes.clear()
     tx_frames.clear()
-    execute(0x2E470, 0x6FFF0, ns_view, 7)  # Chromatic(0)->Scale(1), overlaps stay (3, 3)
+
+    def expected_v3(mode: int, s_ov: int, c_ov: int, root: int, custom: int, s_idx: int, mask12: int) -> bytes:
+        mlo = (mask12 & 0xFF) if custom else 0
+        mhi = ((mask12 >> 8) & 0x0F) if custom else 0
+        idx = 0 if custom else (s_idx & 0x0F)
+        csum = 0xB6 ^ mode ^ s_ov ^ c_ov ^ root ^ custom ^ idx ^ mlo ^ mhi
+        return bytes([0x53, 0x42, 0x03, mode, s_ov, c_ov, root, custom, idx, mlo, mhi, csum])
+
+    execute(0x2E470, 0x6FFF0, ns_view, 7)  # Chromatic(0)->Scale(1), C Major
     assert cur_play_mode() == 1 and cur_scale_overlap() == 3 and cur_chrom_overlap() == 3
     assert word(note_settings + 8) == 0
     assert len(tx_frames) == 1 and tx_frames[0][0] == 0x10 and protocol.decode_play_mode(tx_frames[0][1]) == 1
     assert len(naffs_writes) == 1
     w1_type, w1_idx, w1_src, w1_data, w1_app, w1_cb, w1_ctx = naffs_writes[0]
     assert (w1_type, w1_idx, w1_app, w1_cb, w1_ctx) == (0x53, 0, 0, 0, 0)
-    assert w1_src in (sb_ptr + 0x50, sb_ptr + 0x58)
-    assert w1_data == bytes([0x53, 0x42, 0x02, 1, 3, 3, 0, 0xB6 ^ 1 ^ 3 ^ 3])
+    assert w1_src in (sb_ptr + 0x60, sb_ptr + 0x70)
+    assert w1_data == expected_v3(1, 3, 3, 0, 0, 1, 0)  # Scale=1, Ov=(3,3), C(0) Major(lp_idx=1)
     assert u.mem_read(sb_ptr + 0x3C, 1) == b'\x01'
-    assert u.mem_read(sb_ptr + 0x3E, 2) == bytes([3, 3])
 
-    # Set Scale Overlap = Off (1 row/oct = 0 via pad 0 in Scale mode) -> writes v2 using alternate ping-pong slot
+    # Set Scale Overlap = Off (1 row/oct = 0 via pad 0 in Scale mode) -> alternate +0x60/+0x70 ping-pong slot
     execute(0x2E470, 0x6FFF0, ns_view, 0)
     assert cur_play_mode() == 1 and cur_scale_overlap() == 0 and cur_chrom_overlap() == 3
     assert len(naffs_writes) == 2
     w2_type, w2_idx, w2_src, w2_data, w2_app, w2_cb, w2_ctx = naffs_writes[1]
     assert (w2_type, w2_idx, w2_app, w2_cb, w2_ctx) == (0x53, 0, 0, 0, 0)
-    assert w2_src in (sb_ptr + 0x50, sb_ptr + 0x58) and w2_src != w1_src
-    assert w2_data == bytes([0x53, 0x42, 0x02, 1, 0, 3, 0, 0xB6 ^ 1 ^ 0 ^ 3])
+    assert w2_src in (sb_ptr + 0x60, sb_ptr + 0x70) and w2_src != w1_src
+    assert w2_data == expected_v3(1, 0, 3, 0, 0, 1, 0)
 
-    # Re-pressing pad 0 (already scale_overlap == 0) is deduplicated -> ZERO extra NAFFS writes!
+    # Deduplication: re-pressing Overlap pad 0, sending LPS\x03 palette, or repeat LPS\x01 -> ZERO writes!
     execute(0x2E470, 0x6FFF0, ns_view, 0)
+    assert not send(protocol.encode_palette(protocol.COLOR_BY_DEGREE, [75] + [45] * 11))
+    assert not send(protocol.encode_v1(0, (0, 2, 4, 5, 7, 9, 11)))
     assert len(naffs_writes) == 2
 
     # Switch to Chromatic (pad 7 -> 0), set Chromatic Overlap = 5 (pad 2), then switch back to Scale (pad 7 -> 1)
-    execute(0x2E470, 0x6FFF0, ns_view, 7)  # Scale -> Chromatic
+    execute(0x2E470, 0x6FFF0, ns_view, 7)
     assert len(naffs_writes) == 3
-    assert naffs_writes[-1][3] == bytes([0x53, 0x42, 0x02, 0, 0, 3, 0, 0xB6 ^ 0 ^ 0 ^ 3])
-    execute(0x2E470, 0x6FFF0, ns_view, 2)  # Chromatic Overlap = 5
-    assert cur_play_mode() == 0 and cur_scale_overlap() == 0 and cur_chrom_overlap() == 5
+    assert naffs_writes[-1][3] == expected_v3(0, 0, 3, 0, 0, 1, 0)
+    execute(0x2E470, 0x6FFF0, ns_view, 2)
     assert len(naffs_writes) == 4
-    assert naffs_writes[-1][3] == bytes([0x53, 0x42, 0x02, 0, 0, 5, 0, 0xB6 ^ 0 ^ 0 ^ 5])
-    execute(0x2E470, 0x6FFF0, ns_view, 7)  # Chromatic -> Scale
-    assert cur_play_mode() == 1 and cur_scale_overlap() == 0 and cur_chrom_overlap() == 5
+    assert naffs_writes[-1][3] == expected_v3(0, 0, 5, 0, 0, 1, 0)
+    execute(0x2E470, 0x6FFF0, ns_view, 7)
     assert len(naffs_writes) == 5
-    assert naffs_writes[-1][3] == bytes([0x53, 0x42, 0x02, 1, 0, 5, 0, 0xB6 ^ 1 ^ 0 ^ 5])
+    assert naffs_writes[-1][3] == expected_v3(1, 0, 5, 0, 0, 1, 0)
 
-    # 8d. Simulated STANDALONE cold reboots: 0x4d8e0 ctor -> 0x48818..0x48858 Project 1 load (0,3,3) -> 0x48858 NAFFS override!
+    # Ableton Live sends native D Dorian (LPS\x01) -> persisted automatically!
+    assert not send(protocol.encode_v1(2, (0, 2, 3, 5, 7, 9, 10)))
+    assert len(naffs_writes) == 6
+    assert naffs_writes[-1][3] == expected_v3(1, 0, 5, 2, 0, 2, 0)
+    # Repeat identical LPS\x01 -> zero extra flash writes
+    assert not send(protocol.encode_v1(2, (0, 2, 3, 5, 7, 9, 10)))
+    assert len(naffs_writes) == 6
+
+    # Manual hardware Root (A=9) + Scale (Harmonic Minor=3) presses -> persisted automatically!
+    execute(0x2E010, 0x6FFF0, root_view, ROOT_PAD_OFFSETS[9])
+    assert len(naffs_writes) == 7
+    assert naffs_writes[-1][3] == expected_v3(1, 0, 5, 9, 0, 2, 0)
+    execute(0x2DF32, 0x6FFF0, type_view, 3)
+    assert len(naffs_writes) == 8
+    assert naffs_writes[-1][3] == expected_v3(1, 0, 5, 9, 0, 3, 0)
+
+    # Ableton Live sends custom F# Lydian (LPS\x02, intervals=(0,2,4,6,7,9,11), mask12=0x0AD5) -> persisted!
+    lydian_mask = sum(1 << i for i in (0, 2, 4, 6, 7, 9, 11))
+    assert lydian_mask == 0x0AD5
+    assert not send(protocol.encode_custom(6, (0, 2, 4, 6, 7, 9, 11)))
+    assert len(naffs_writes) == 9
+    assert naffs_writes[-1][3] == expected_v3(1, 0, 5, 6, 1, 0, lydian_mask)
+    # Identical repeat custom LPS\x02 -> zero writes
+    assert not send(protocol.encode_custom(6, (0, 2, 4, 6, 7, 9, 11)))
+    assert len(naffs_writes) == 9
+
+    # 8d. Simulated STANDALONE cold reboots: 0x4d2de+0x4b148 ScaleController -> 0x4d8e0 NoteSettings -> 0x48818..0x48858!
     saved_heap_ns = heap
 
+    def cur_root_and_scale() -> tuple[int, int, int, int]:
+        rt = u.mem_read(execute(0x437E, 0x6FFF0, scale_model, 0), 1)[0]
+        si = u.mem_read(execute(0x437E, 0x6FFF0, scale_model, 1), 1)[0]
+        cust = u.mem_read(sb_ptr + 0x14, 1)[0]
+        mask12 = unpack('<H', u.mem_read(sb_ptr + 0x16, 2))[0] & 0x0FFF
+        return (rt, cust, si, mask12)
+
     def reboot_standalone() -> None:
-        nonlocal sb_ptr, note_settings_vals, heap
+        nonlocal sb_ptr, ctrl, scale_model, note_settings_vals, heap
         heap = saved_heap_ns
         put(app + 0x10C, 0)
         execute(0x4D046, 0x4D066, receiver, 0, 0, 0)
         sb_ptr = word(ram + 0x7C0)
-        assert u.mem_read(sb_ptr + 0x3C, 1) == b'\xff'
-        assert u.mem_read(sb_ptr + 0x3E, 2) == b'\xff\xff'
-        put(app + 0x10C, ctrl)
+        assert u.mem_read(sb_ptr + 0x14, 108) == b'\x00' * 108
+        execute(0x4D2DE, 0x4D2EE)
+        ctrl = word(app + 0x10C)
+        assert ctrl != 0
+        put(mirror, 0x00000000)  # stock Project 1 scale: C Major (0, 0)
+        execute(0x4B148, 0x6FFF0, ctrl, mirror)
+        scale_model = word(ctrl + 4)
+        put(root_view + 0xC, scale_model)
+        put(type_view + 0xC, scale_model)
         u.mem_write(note_settings, b'\x00' * 0x20)
         assert execute(0x4D8E0, 0x4D8E4, note_settings, 4) == note_settings
-        u.mem_write(proj_ram + 0xB669, bytes([0, 3, 3]))  # Project 1 attempts to force Chromatic=0, Ov=3,3
+        u.mem_write(proj_ram + 0xB669, bytes([0, 3, 3]))  # Project 1 attempts Chromatic=0, Ov=3,3
         run_boot_proj_load()
         assert word(sb_ptr + 0x38) == note_settings
         assert word(note_settings + 8) == 0
         note_settings_vals = word(note_settings + 0xC)
         put(ns_view + 0xC, note_settings)
 
-    # Standalone cold reboot via genuine NoteSettingsModel::ctor -> restores Scale(1), ScaleOv=0 (1 row/oct), ChromOv=5!
+    # Cold reboot from F# Lydian v3 record: restores Mode/Overlaps AND F# Lydian with ZERO boot flash writes!
+    naffs_writes.clear()
     reboot_standalone()
+    assert naffs_writes == [], f'Cold boot unexpectedly triggered NAFFS writes: {naffs_writes}'
     assert cur_play_mode() == 1 and cur_scale_overlap() == 0 and cur_chrom_overlap() == 5
+    assert cur_root_and_scale() == (6, 1, 0, lydian_mask)
     assert u.mem_read(sb_ptr + 0x3C, 1) == b'\x01'
-    assert u.mem_read(sb_ptr + 0x3E, 2) == bytes([0, 5])
 
-    # Verify NoteModePadView renders 1 row per octave in C Major using the restored Scale Overlap = 0 (stock octave=0 -> C3=48)
-    assert not send(protocol.encode_v1(0, (0, 2, 4, 5, 7, 9, 11)))
+    # Verify NoteModePadView & Scaler render F# Lydian with 1 row/oct (bottom row F#3=54..E#4=65)
     execute(0x2AEAC, 0x6FFF0, note_view)
     notes_after_reboot = list(u.mem_read(note_view + 0x14, 64))
-    assert notes_after_reboot[56] == 48 and notes_after_reboot[48] == 60  # row 1 starts exactly 1 octave above row 0
+    assert notes_after_reboot[56] == 54 and notes_after_reboot[48] == 66
+    assert notes_after_reboot[56:64] == [54, 56, 58, 60, 61, 63, 65, 66]
 
-    # Corrupt NAFFS records (bad checksum, bad magic, wrong version, bad mode, invalid overlaps) are ignored
+    # Sending identical F# Lydian or LPS\x03 or LPS\x06 after cold reboot causes ZERO flash writes
+    assert not send(protocol.encode_custom(6, (0, 2, 4, 6, 7, 9, 11)))
+    assert not send(protocol.encode_palette(protocol.COLOR_BY_PITCH_CLASS, [45] * 12))
+    assert not send(protocol.encode_play_mode(1))
+    assert naffs_writes == []
+
+    # Native scale cold reboot (G Dorian: root=7, scale_idx=2)
+    assert not send(protocol.encode_v1(7, (0, 2, 3, 5, 7, 9, 10)))
+    assert len(naffs_writes) == 1
+    assert naffs_writes[-1][3] == expected_v3(1, 0, 5, 7, 0, 2, 0)
+    naffs_writes.clear()
+    reboot_standalone()
+    assert naffs_writes == []
+    assert cur_play_mode() == 1 and cur_scale_overlap() == 0 and cur_chrom_overlap() == 5
+    assert cur_root_and_scale() == (7, 0, 2, 0)
+
+    # Backward compatibility: legacy 8-byte v2 record still restores Play Mode & Overlaps and upgrades on next change
+    naffs_store[(0x53, 0)] = bytes([0x53, 0x42, 0x02, 1, 0, 5, 0, 0xB6 ^ 1 ^ 0 ^ 5])
+    naffs_writes.clear()
+    reboot_standalone()
+    assert naffs_writes == []
+    assert cur_play_mode() == 1 and cur_scale_overlap() == 0 and cur_chrom_overlap() == 5
+    assert u.mem_read(sb_ptr + 0x3C, 1) == b'\x00'  # not yet upgraded to v3
+    assert not send(protocol.encode_v1(2, (0, 2, 3, 5, 7, 9, 10)))  # upgrades v2 -> v3
+    assert len(naffs_writes) == 1 and naffs_writes[0][3] == expected_v3(1, 0, 5, 2, 0, 2, 0)
+    assert u.mem_read(sb_ptr + 0x3C, 1) == b'\x01'
+
+    # Corrupt v3 & v2 NAFFS records (bad checksum, magic, version, bounds, wrong len) are cleanly ignored
     for bad in (
-        bytes([0x53, 0x42, 0x02, 1, 0, 5, 0, 0x00]),             # bad checksum
-        bytes([0x58, 0x42, 0x02, 1, 0, 5, 0, 0xB6 ^ 1 ^ 0 ^ 5]), # bad magic
-        bytes([0x53, 0x42, 0x01, 1, 0, 5, 0, 0xB6 ^ 1 ^ 0 ^ 5]), # old v1/bad version
-        bytes([0x53, 0x42, 0x02, 2, 0, 5, 0, 0xB6 ^ 2 ^ 0 ^ 5]), # mode=2 invalid
-        bytes([0x53, 0x42, 0x02, 1, 2, 5, 0, 0xB6 ^ 1 ^ 2 ^ 5]), # scale_overlap=2 invalid
-        bytes([0x53, 0x42, 0x02, 1, 0, 7, 0, 0xB6 ^ 1 ^ 0 ^ 7]), # chrom_overlap=7 invalid
-        bytes([0x53, 0x42, 0x02, 1]),                            # wrong length (4 != 8)
+        expected_v3(1, 0, 5, 2, 0, 2, 0)[:-1] + b'\x00',          # bad v3 checksum
+        b'\x58' + expected_v3(1, 0, 5, 2, 0, 2, 0)[1:],           # bad magic
+        bytes([0x53, 0x42, 0x01]) + expected_v3(1, 0, 5, 2, 0, 2, 0)[3:],  # bad version 1
+        expected_v3(1, 0, 5, 12, 0, 2, 0),                        # root=12 OOB
+        bytes([0x53, 0x42, 0x03, 1, 0, 5, 2, 2, 2, 0, 0, 0xB6 ^ 1 ^ 0 ^ 5 ^ 2 ^ 2 ^ 2]),  # custom=2
+        bytes([0x53, 0x42, 0x03, 1, 0, 5, 2, 0, 16, 0, 0, 0xB6 ^ 1 ^ 0 ^ 5 ^ 2 ^ 16]),    # native idx=16 OOB
+        bytes([0x53, 0x42, 0x03, 1, 0, 5, 2, 0, 2, 1, 0, 0xB6 ^ 1 ^ 0 ^ 5 ^ 2 ^ 2 ^ 1]),  # non-zero mask on native
+        bytes([0x53, 0x42, 0x03, 1, 0, 5, 6, 1, 0, 0xAA, 0x05, 0xB6 ^ 1 ^ 0 ^ 5 ^ 6 ^ 1 ^ 0xAA ^ 0x05]),  # custom bit0=0
+        bytes([0x53, 0x42, 0x03, 1, 0, 5, 6, 1, 0, 0xAB, 0x15, 0xB6 ^ 1 ^ 0 ^ 5 ^ 6 ^ 1 ^ 0xAB ^ 0x15]),  # mask_hi > 0x0f
+        bytes([0x53, 0x42, 0x02, 2, 0, 5, 0, 0xB6 ^ 2 ^ 0 ^ 5]), # v2 mode=2 invalid
+        bytes([0x53, 0x42, 0x03, 1, 0, 5, 2, 0, 2]),             # wrong length (9 != 12)
     ):
         naffs_store[(0x53, 0)] = bad
         reboot_standalone()
         assert cur_play_mode() == 0 and cur_scale_overlap() == 3 and cur_chrom_overlap() == 3
-        assert u.mem_read(sb_ptr + 0x3C, 1) == b'\xff'
-        assert u.mem_read(sb_ptr + 0x3E, 2) == b'\xff\xff'
+        assert cur_root_and_scale() == (0, 0, 0, 0)
+        assert u.mem_read(sb_ptr + 0x3C, 1) == b'\x00'
 
     # Restore clean state for Remote Script policy checks
     naffs_store.clear()
@@ -1405,10 +1486,11 @@ def test_real_naffs_nor_flash(v2_bin: bytes, offs: dict[str, int]) -> None:
             raise AssertionError(f'Firmware/RTOS assert {src} hit from LR={hex(lr - BASE)}')
         u.hook_add(UC_HOOK_CODE, _trap, begin=BASE + a, end=BASE + a)
 
-    # Suppress USB MIDI TX
+    # Suppress USB MIDI TX (both 0x55606 and 0x65606 USB SysEx TX)
     def _noop_ret(cpu, pc, size, user):
         cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
     u.hook_add(UC_HOOK_CODE, _noop_ret, begin=BASE + 0x55606, end=BASE + 0x55606)
+    u.hook_add(UC_HOOK_CODE, _noop_ret, begin=BASE + 0x65606, end=BASE + 0x65606)
 
     write_audit = []
 
@@ -1441,7 +1523,11 @@ def test_real_naffs_nor_flash(v2_bin: bytes, offs: dict[str, int]) -> None:
     receiver = ram + 0x2000
     ns_obj = ram + 0x3000
     ns_view = ram + 0x3400
+    root_view = ram + 0x3800
+    type_view = ram + 0x3C00
     hal_cfg = ram + 0x4000
+    mirror = ram + 0x4400
+    msg_buf = ram + 0x5000
     scratch = ram + 0x20000  # for large project writes/reads
 
     def call(addr: int, *args: int) -> int:
@@ -1453,6 +1539,15 @@ def test_real_naffs_nor_flash(v2_bin: bytes, offs: dict[str, int]) -> None:
         u.emu_start(BASE + addr + 1, BASE + 0x6FFF0, count=2000000)
         assert u.reg_read(UC_ARM_REG_PC) == BASE + 0x6FFF0
         return u.reg_read(UC_ARM_REG_R0)
+
+    def exec_range(start: int, end: int, *args: int) -> None:
+        for i, val in enumerate(args):
+            u.reg_write(UC_ARM_REG_R0 + i, val)
+        u.reg_write(UC_ARM_REG_SP, stack)
+        u.reg_write(UC_ARM_REG_LR, BASE + 0x6FFF1)
+        u.reg_write(UC_ARM_REG_R4, app)
+        u.emu_start(BASE + start + 1, BASE + end, count=2000000)
+        assert u.reg_read(UC_ARM_REG_PC) == BASE + end
 
     def mount_naffs() -> None:
         # HAL struct: [0]=init, [4]=erase, [8]=0, [0xC]=read, [0x10]=write, [0x14]=0, [0x18]=0, [0x1C]=0
@@ -1481,7 +1576,7 @@ def test_real_naffs_nor_flash(v2_bin: bytes, offs: dict[str, int]) -> None:
     proj_ctrl = ram + 0x17000
     proj_ram = ram + 0x32000
 
-    def boot_app_and_note_settings() -> tuple[int, int, int]:
+    def boot_app_and_note_settings() -> tuple[int, int, int, int, int, int, int]:
         nonlocal heap
         heap = ram + 0x9000
         u.mem_write(app, b'\x00' * 0x200)
@@ -1489,71 +1584,94 @@ def test_real_naffs_nor_flash(v2_bin: bytes, offs: dict[str, int]) -> None:
         u.mem_write(proj_ctrl, b'\x00' * 0xC0)
         u.mem_write(proj_ctrl + 0x10, pack('<I', proj_ram))
         u.mem_write(proj_ctrl + 0xA4, pack('<I', ns_obj))
-        u.mem_write(proj_ram + 0xB669, bytes([0, 3, 3]))  # Project 1 attempts to overwrite props 1..3 with (0, 3, 3)
-        # Full genuine sequence: 0x4d046 sb_init -> 0x4d8e0 NoteSettingsModel::ctor -> 0x48818..0x4885c Project load + NAFFS override
-        u.reg_write(UC_ARM_REG_R0, receiver)
-        u.reg_write(UC_ARM_REG_R1, 0)
-        u.reg_write(UC_ARM_REG_R2, 0)
-        u.reg_write(UC_ARM_REG_R3, 0)
-        u.reg_write(UC_ARM_REG_SP, stack)
-        u.reg_write(UC_ARM_REG_LR, BASE + 0x4D067)
-        u.reg_write(UC_ARM_REG_R4, app)
-        u.emu_start(BASE + 0x4D046 + 1, BASE + 0x4D066, count=200000)
-        u.reg_write(UC_ARM_REG_R0, ns_obj)
-        u.reg_write(UC_ARM_REG_R1, 4)
-        u.reg_write(UC_ARM_REG_SP, stack)
-        u.reg_write(UC_ARM_REG_LR, BASE + 0x4D8E5)
-        u.emu_start(BASE + 0x4D8E0 + 1, BASE + 0x4D8E4, count=200000)
+        u.mem_write(proj_ram + 0xB669, bytes([0, 3, 3]))  # Project 1 defaults (Chromatic=0, Ov=3,3)
+        u.mem_write(ram + 0xE940, b'\x01')                # port 2 filter active
+        # Genuine ProjectController::ctor sequence: sb_init -> ScaleController::ctor/bind -> NoteSettings::ctor -> 0x48818..0x4885c
+        exec_range(0x4D046, 0x4D066, receiver, 0, 0, 0)
+        exec_range(0x4D2DE, 0x4D2EE)
+        ctrl = unpack('<I', u.mem_read(app + 0x10C, 4))[0]
+        assert ctrl != 0
+        u.mem_write(mirror, b'\x00' * 8)                  # stock Project 1 C Major (0, 0)
+        call(0x4B148, ctrl, mirror)
+        scale_model = unpack('<I', u.mem_read(ctrl + 4, 4))[0]
+        u.mem_write(root_view + 0xC, pack('<I', scale_model))
+        u.mem_write(type_view + 0xC, pack('<I', scale_model))
+        exec_range(0x4D8E0, 0x4D8E4, ns_obj, 4)
         assert u.reg_read(UC_ARM_REG_R0) == ns_obj
         u.reg_write(UC_ARM_REG_R6, proj_ctrl)
         u.reg_write(UC_ARM_REG_SP, stack)
         u.reg_write(UC_ARM_REG_LR, BASE + 0x6FFF1)
         u.emu_start(BASE + 0x48818 + 1, BASE + 0x4885C, count=200000)
         u.mem_write(ns_view + 0xC, pack('<I', ns_obj))
-        return tuple(u.mem_read(call(0x437E, ns_obj, p), 1)[0] for p in (1, 2, 3))
+        return read_cur()
 
-    def read_cur() -> tuple[int, int, int]:
-        return tuple(u.mem_read(call(0x437E, ns_obj, p), 1)[0] for p in (1, 2, 3))
+    def read_cur() -> tuple[int, int, int, int, int, int, int]:
+        sb_ptr_cur = unpack('<I', u.mem_read(ram + 0x7C0, 4))[0]
+        ctrl = unpack('<I', u.mem_read(app + 0x10C, 4))[0]
+        scale_model = unpack('<I', u.mem_read(ctrl + 4, 4))[0]
+        m, so, co = (u.mem_read(call(0x437E, ns_obj, p), 1)[0] for p in (1, 2, 3))
+        rt = u.mem_read(call(0x437E, scale_model, 0), 1)[0]
+        cust = u.mem_read(sb_ptr_cur + 0x14, 1)[0]
+        si = 0 if cust else u.mem_read(call(0x437E, scale_model, 1), 1)[0]
+        mask12 = (unpack('<H', u.mem_read(sb_ptr_cur + 0x16, 2))[0] & 0x0FFF) if cust else 0
+        return (m, so, co, rt, cust, si, mask12)
 
-    # Boot 1: empty ScaleBridge file -> stock defaults (0, 3, 3)
-    assert boot_app_and_note_settings() == (0, 3, 3)
+    def send_midi(payload: bytes) -> None:
+        u.mem_write(msg_buf, payload)
+        exec_range(0x56DA4, 0x56EA2, 16, 0, msg_buf, len(payload))
 
-    # Execute 20 realistic user pad presses across Chromatic/Scale & Overlap pads 0..4 + periodic naffs_cleanup
-    pad_sequence = [
-        (7, (1, 3, 3)),
-        (0, (1, 0, 3)),
-        (0, (1, 0, 3)),  # redundant press -> deduplicated!
-        (2, (1, 5, 3)),
-        (7, (0, 5, 3)),
-        (1, (0, 5, 6)),
-        (4, (0, 5, 3)),
-        (7, (1, 5, 3)),
-        (3, (1, 4, 3)),
-        (0, (1, 0, 3)),
-        (7, (0, 0, 3)),
-        (2, (0, 0, 5)),
-        (3, (0, 0, 4)),
-        (7, (1, 0, 4)),
-        (1, (1, 6, 4)),
-        (0, (1, 0, 4)),
-        (7, (0, 0, 4)),
-        (7, (1, 0, 4)),
-        (4, (1, 3, 4)),
-        (0, (1, 0, 4)),
+    # Boot 1: empty ScaleBridge file -> stock defaults (0, 3, 3, root=0, custom=0, scale=0, mask=0)
+    assert boot_app_and_note_settings() == (0, 3, 3, 0, 0, 0, 0)
+
+    lyd_mask = sum(1 << i for i in (0, 2, 4, 6, 7, 9, 11))
+    super_loc_mask = sum(1 << i for i in (0, 1, 3, 4, 6, 8, 10))
+    # Mixed realistic operations: manual NoteSettings, Ableton LPS\x01/LPS\x02, manual Root/Scale, + no-ops
+    steps = [
+        (('ns', 7), (1, 3, 3, 0, 0, 0, 0), True),
+        (('ns', 0), (1, 0, 3, 0, 0, 0, 0), True),
+        (('ns', 0), (1, 0, 3, 0, 0, 0, 0), False),  # redundant NoteSettings press -> 0 writes
+        (('midi', protocol.encode_v1(2, (0, 2, 3, 5, 7, 9, 10))), (1, 0, 3, 2, 0, 2, 0), True),  # Live D Dorian
+        (('midi', protocol.encode_v1(2, (0, 2, 3, 5, 7, 9, 10))), (1, 0, 3, 2, 0, 2, 0), False), # repeat Live -> 0 writes
+        (('midi', protocol.encode_palette(protocol.COLOR_BY_DEGREE, [75] + [45] * 11)), (1, 0, 3, 2, 0, 2, 0), False),  # LPS\x03 -> 0 writes
+        (('ns', 7), (0, 0, 3, 2, 0, 2, 0), True),
+        (('ns', 2), (0, 0, 5, 2, 0, 2, 0), True),
+        (('midi', protocol.encode_play_mode(1)), (1, 0, 5, 2, 0, 2, 0), False),  # LPS\x06 -> 0 writes
+        (('midi', protocol.encode_play_mode(0)), (0, 0, 5, 2, 0, 2, 0), False),  # LPS\x06 -> 0 writes
+        (('ns', 7), (1, 0, 5, 2, 0, 2, 0), True),  # prop[1] now 1 != cached 0 -> writes (1,0,5,2,0,2,0)
+        (('midi', protocol.encode_custom(6, (0, 2, 4, 6, 7, 9, 11))), (1, 0, 5, 6, 1, 0, lyd_mask), True),  # Live F# Lydian
+        (('midi', protocol.encode_custom(6, (0, 2, 4, 6, 7, 9, 11))), (1, 0, 5, 6, 1, 0, lyd_mask), False), # repeat -> 0 writes
+        (('root', 9), (1, 0, 5, 9, 1, 0, lyd_mask), True),  # Manual A keeps custom Lydian mask
+        (('scale', 3), (1, 0, 5, 9, 0, 3, 0), True),        # Manual Harmonic Minor clears custom mask
+        (('ns', 4), (1, 3, 5, 9, 0, 3, 0), True),
+        (('midi', protocol.encode_custom(4, (0, 1, 3, 4, 6, 8, 10))), (1, 3, 5, 4, 1, 0, super_loc_mask), True),  # E Super Locrian
+        (('ns', 0), (1, 0, 5, 4, 1, 0, super_loc_mask), True),
     ]
-    for step_idx, (pad, expected_state) in enumerate(pad_sequence):
-        call(0x2E470, ns_view, pad)
-        assert read_cur() == expected_state
-        if step_idx in (6, 13, 19):
-            # Trigger real NAFFS garbage-collection / sector erase cleanup and check 1st cold remount!
+    expected_writes = 0
+    for step_idx, ((kind, arg), expected_state, should_write) in enumerate(steps):
+        if kind == 'ns':
+            call(0x2E470, ns_view, arg)
+        elif kind == 'midi':
+            send_midi(arg)
+        elif kind == 'root':
+            call(0x2E010, root_view, ROOT_PAD_OFFSETS[arg])
+        elif kind == 'scale':
+            call(0x2DF32, type_view, arg)
+        if should_write:
+            expected_writes += 1
+        assert len(write_audit) == expected_writes, f'Step {step_idx} write mismatch: {len(write_audit)} != {expected_writes}'
+        assert read_cur() == expected_state, f'Step {step_idx} state mismatch: {read_cur()} != {expected_state}'
+        if step_idx in (7, 13, len(steps) - 1):
+            # Trigger real NAFFS garbage-collection / sector erase cleanup + full SRAM wipe + cold remount!
             assert call(0x0C7FC, 0) == 0
             u.mem_write(ram, b'\x00' * 0x50000)  # total power-off wipe of all SRAM (including NAFFS FAT/FDs!)
             mount_naffs()                        # remount purely from SPI NOR flash bytes
+            before_boot_writes = len(write_audit)
             restored = boot_app_and_note_settings()
+            assert len(write_audit) == before_boot_writes, 'Cold remount unexpectedly triggered NAFFS writes!'
             assert restored == expected_state, f'Cold remount mismatch after step {step_idx}: {restored} != {expected_state}'
 
-    # Redundant press produced 19 writes out of 20 presses, all type=0x53 idx=0 len=8 with NULL callback
-    assert len(write_audit) == 19 and all(item == (0x53, 0, 8) for item in write_audit)
+    # Exactly 12 deduplicated writes across 18 operations, all type=0x53 idx=0 len=12 with NULL callback
+    assert len(write_audit) == 12 and all(item == (0x53, 0, 12) for item in write_audit)
 
     # Verify ALL 5 Novation files on NOR flash remained 100% byte-for-byte untouched!
     for (ftype, fidx), expected_bytes in novation_files.items():
@@ -1570,7 +1688,7 @@ def test_real_naffs_nor_flash(v2_bin: bytes, offs: dict[str, int]) -> None:
             f'Novation NAFFS file ({ftype},{fidx}) corrupted!'
         )
 
-    print('OK: Real build 483 NAFFS + strict 16MB SPI NOR flash (20 toggles, cleanup, 3 cold remounts, Novation files intact)')
+    print('OK: Real build 483 NAFFS v3 + strict 16MB SPI NOR flash (18 ops -> 12 deduped writes, cleanup, 3 cold remounts, Novation files intact)')
 
 
 if __name__ == '__main__':
