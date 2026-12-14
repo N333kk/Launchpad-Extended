@@ -2,7 +2,7 @@
 
 For testers and contributors using a **Novation Launchpad Pro MK3**. A complete `.syx` firmware image is generated strictly on your local machine from your separately obtained, unmodified Novation `1.2.2` build `483` firmware file. Neither image is distributed or uploaded by this project.
 
-## Reproduce the v1.0.0 Image
+## Reproduce the v1.0.1 Image
 
 From the repository root using Git, [uv](https://docs.astral.sh/uv/), and Python 3.12:
 
@@ -34,7 +34,7 @@ uv run --python 3.12 --with keystone-engine --with unicorn python -B test_v2_exp
 | File | Expected SHA-256 |
 | --- | --- |
 | `refs/protocol/483.syx` | `35d5572942cd9a1d2d5099f4c3533ef888ac7eaffe5a832f6ad2977f2aa22a37` |
-| `Lab483/ScaleBridge-ProMK3-483-V2-EXP.syx` | `db1b79340d23e7681187c85f0b1339993a8618709a7b81cd049c4bfe67961734` |
+| `Lab483/ScaleBridge-ProMK3-483-V2-EXP.syx` | `a6083871826b0de7c4ab81bafaee985912e2e9c1754a6847075df9cb770e305d` |
 
 Both images still identify themselves as build `483`; distinguish them by SHA-256 or protocol (`LPS\x01..07`) response rather than firmware version number alone. `test_v2_exp.py` verifies all `420` root × Live 13 scale pairs, LED coloring, bidirectional SysEx, and the real build `483` `NAFFS` filesystem over a strict 16 MB SPI NOR model, though emulation is still no substitute for hardware power-cycle checks.
 

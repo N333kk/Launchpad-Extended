@@ -9,6 +9,7 @@
 @ Boot initialization (called from 0x4d060 with r0=adapter(64B), r1=port, r2=orig_iface, r4=app)
 @ ----------------------------------------------------------------------------
 sb_init:
+    mov ip, r1                   @ preserve recv_obj ([app+0x1c]) across zero loop
     movs r3, #0
     str.w r3, [r4, #0x10c]
     str r2, [r0, #16]
@@ -19,6 +20,7 @@ sb_init_zero:
     adds r1, #4
     cmp r1, #0x80
     bne sb_init_zero
+    mov r1, ip
     adr r3, sb_methods
     str r3, [r0, #8]
     adds r2, r0, #8

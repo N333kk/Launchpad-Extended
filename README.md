@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/N333kk/Launchpad-Extended/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/release-v1.0.0-62e5bc?style=flat-square" alt="Release v1.0.0"></a>
+  <a href="https://github.com/N333kk/Launchpad-Extended/releases/tag/v1.0.1"><img src="https://img.shields.io/badge/release-v1.0.1-62e5bc?style=flat-square" alt="Release v1.0.1"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8b5cf6?style=flat-square" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-38bdf8?style=flat-square" alt="Windows | macOS | Linux">
   <img src="https://img.shields.io/badge/hardware-Launchpad%20Pro%20MK3%20(FW%20483)-1e293b?style=flat-square" alt="Novation Launchpad Pro MK3 (FW 483)">
@@ -11,7 +11,7 @@
 
 **Launchpad Extended** (formerly *ScaleBridge Native*) brings deep, native Ableton Live musical integration to the **Novation Launchpad Pro MK3**. Change root, scale, track color, or playing layout in Live—or directly on the Launchpad—and keep Note, Chromatic, Chord, and Sequencer in lockstep without Max for Live, Custom Modes, or external MIDI translation scripts.
 
-**[Download Windows x64 Installer (v1.0.0)](https://github.com/N333kk/Launchpad-Extended/releases/download/v1.0.0/Launchpad-Extended-Windows-x64.exe)** · **[Remote Script ZIP (macOS / Linux / Windows)](https://github.com/N333kk/Launchpad-Extended/releases/download/v1.0.0/Launchpad-Extended-RemoteScript-v1.0.0.zip)** · **[Release Notes](https://github.com/N333kk/Launchpad-Extended/releases/tag/v1.0.0)** · **[Firmware & Recovery](FIRMWARE.md)**
+**[Download Windows x64 Installer (v1.0.1)](https://github.com/N333kk/Launchpad-Extended/releases/download/v1.0.1/Launchpad-Extended-Windows-x64.exe)** · **[Remote Script ZIP (macOS / Linux / Windows)](https://github.com/N333kk/Launchpad-Extended/releases/download/v1.0.1/Launchpad-Extended-RemoteScript-v1.0.1.zip)** · **[Release Notes](https://github.com/N333kk/Launchpad-Extended/releases/tag/v1.0.1)** · **[Firmware & Recovery](FIRMWARE.md)**
 
 ---
 
@@ -48,7 +48,7 @@ No Max for Live devices, Custom Modes, or host MIDI effect racks sit between you
 
 - **Hardware**: **Novation Launchpad Pro MK3 only** (not the 2015 Pro, Mini MK3, or Launchpad X).
 - **Stock Firmware**: Your own unmodified copy of **Novation Pro MK3 1.2.2 (build 483)** `.syx` file (neither stock nor modified firmware binaries are distributed here).
-- **Safety**: Back up your User Projects and Custom Modes, save your Ableton Live Set, close Live and Novation Components, and read [FIRMWARE.md](FIRMWARE.md). This is experimental firmware; the executable is unsigned (verify SHA-256 against [SHA256SUMS.txt](https://github.com/N333kk/Launchpad-Extended/releases/download/v1.0.0/SHA256SUMS.txt)).
+- **Safety**: Back up your User Projects and Custom Modes, save your Ableton Live Set, close Live and Novation Components, and read [FIRMWARE.md](FIRMWARE.md). This is experimental firmware; the executable is unsigned (verify SHA-256 against [SHA256SUMS.txt](https://github.com/N333kk/Launchpad-Extended/releases/download/v1.0.1/SHA256SUMS.txt)).
 
 ### Getting the Original Firmware (Build 483)
 
@@ -75,9 +75,9 @@ Expected verification values (checked automatically by the installer before writ
 
 ### Windows (Portable GUI Installer — No Python Required)
 
-1. Download **`Launchpad-Extended-Windows-x64.exe`** from the [v1.0.0 Release](https://github.com/N333kk/Launchpad-Extended/releases/tag/v1.0.0).
+1. Download **`Launchpad-Extended-Windows-x64.exe`** from the [v1.0.1 Release](https://github.com/N333kk/Launchpad-Extended/releases/tag/v1.0.1).
 2. Run the executable and click **Choose .syx file** to select your original build `483` `.syx` (verified offline in memory; never uploaded or modified).
-   - *Already flashed v1.0.0 on another computer?* Click **Script only** to skip the device step.
+   - *Already flashed v1.0.1 on another computer?* Click **Script only** to skip the device step.
 3. Confirm your **Ableton User Library** folder (not `Remote Scripts` inside it) and click **Install script**. Differing existing scripts are never overwritten.
 4. Follow the on-screen bootloader steps (unplug USB, hold **Setup**, reconnect USB, release Setup), click **Check device**, and confirm the write prompt. Wait ~45–50 seconds until all normal MIDI ports return.
 5. Open Ableton Live → **Link, Tempo & MIDI**, and select **Launchpad Extended** with **LPProMK3 MIDI (Port 3)** for both Input and Output (leave only one surface on Port 3).
@@ -97,7 +97,7 @@ uv run --python 3.12 --script gui.py
 uv run --python 3.12 --script install.py
 ```
 
-If your controller is already flashed and you only need the Remote Script on macOS/Linux, download **`Launchpad-Extended-RemoteScript-v1.0.0.zip`** from the release and extract `Launchpad_Extended/` into your Ableton `User Library/Remote Scripts/` directory, then select **Launchpad Extended** with the Launchpad Pro MK3 DAW/Port 3 interface in Live.
+If your controller is already flashed and you only need the Remote Script on macOS/Linux, download **`Launchpad-Extended-RemoteScript-v1.0.1.zip`** from the release and extract `Launchpad_Extended/` into your Ableton `User Library/Remote Scripts/` directory, then select **Launchpad Extended** with the Launchpad Pro MK3 DAW/Port 3 interface in Live.
 
 > **Note:** Physical firmware flashing has been verified on **Windows 11 x64** (`Ableton Live 13 Beta`). macOS CoreMIDI and Linux ALSA port-detection paths (`LPProMK3 Bootloader` / `LPProMK3 MIDI|DAW|DIN`) are covered by automated unit tests and CI on `macos-latest` and `ubuntu-latest`, pending physical verification by macOS/Linux testers.
 

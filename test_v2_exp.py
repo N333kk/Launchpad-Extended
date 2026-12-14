@@ -222,7 +222,13 @@ def run_suite() -> None:
     put(app + 0x10C, 0xDEADBEEF)
     execute(0x4D046, 0x4D066, receiver, 0, 0, 0)
     sb_ptr = word(ram + 0x7C0)
+    recv_obj = word(app + 0x1C)
+    assert recv_obj != 0
     assert sb_ptr == word(app + 0x28) and sb_ptr != 0
+    assert word(sb_ptr) == recv_obj
+    assert word(sb_ptr + 4) == sb_ptr + 8
+    assert word(sb_ptr + 12) == app
+    assert word(sb_ptr + 16) == recv_obj + 4
     assert word(app + 0x10C) == 0
     # +0x14..+0x7f (108B zeros): custom fields, note_settings*, naffs cache/ping-pong all zeroed at init
     assert u.mem_read(sb_ptr + 0x14, 108) == b'\x00' * 108
@@ -1140,6 +1146,9 @@ def run_suite() -> None:
         put(app + 0x10C, 0)
         execute(0x4D046, 0x4D066, receiver, 0, 0, 0)
         sb_ptr = word(ram + 0x7C0)
+        recv_obj = word(app + 0x1C)
+        assert word(sb_ptr) == recv_obj and word(sb_ptr + 4) == sb_ptr + 8
+        assert word(sb_ptr + 12) == app and word(sb_ptr + 16) == recv_obj + 4
         assert u.mem_read(sb_ptr + 0x14, 108) == b'\x00' * 108
         execute(0x4D2DE, 0x4D2EE)
         ctrl = word(app + 0x10C)
@@ -1588,6 +1597,11 @@ def test_real_naffs_nor_flash(v2_bin: bytes, offs: dict[str, int]) -> None:
         u.mem_write(ram + 0xE940, b'\x01')                # port 2 filter active
         # Genuine ProjectController::ctor sequence: sb_init -> ScaleController::ctor/bind -> NoteSettings::ctor -> 0x48818..0x4885c
         exec_range(0x4D046, 0x4D066, receiver, 0, 0, 0)
+        sb_boot = unpack('<I', u.mem_read(ram + 0x7C0, 4))[0]
+        recv_boot = unpack('<I', u.mem_read(app + 0x1C, 4))[0]
+        assert unpack('<IIII', u.mem_read(sb_boot, 4) + u.mem_read(sb_boot + 4, 4) + u.mem_read(sb_boot + 12, 4) + u.mem_read(sb_boot + 16, 4)) == (
+            recv_boot, sb_boot + 8, app, recv_boot + 4
+        )
         exec_range(0x4D2DE, 0x4D2EE)
         ctrl = unpack('<I', u.mem_read(app + 0x10C, 4))[0]
         assert ctrl != 0

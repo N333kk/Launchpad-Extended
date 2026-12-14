@@ -2,6 +2,13 @@
 
 All notable releases of **Launchpad Extended** (formerly *ScaleBridge Native*) are documented in this file.
 
+## v1.0.1 — USB MIDI Boot Fix
+
+Hotfix for `v1.0.0` fixing a boot-time register clobber in `ScaleBridge/v2_engine.s`:
+
+- **Fixed `sb_init` `r1` register preservation**: Preserved `r1` (`recv_obj` loaded from `[app + 0x1c]`) across the `sb_init_zero` loop using `ip` (`mov ip, r1` / `mov r1, ip`) before tail-calling `0x0805eada`, preventing `[adapter + 0]` from being overwritten with `0x80` and restoring clean USB MIDI enumeration in Windows 11 (`MidiSrv`) and Ableton Live across reconnects and power cycles.
+- **Added boot-adapter regression assertions**: `test_v2_exp.py` now asserts `word(sb_ptr) == recv_obj`, `word(sb_ptr + 4) == sb_ptr + 8`, `word(sb_ptr + 12) == app`, and `word(sb_ptr + 16) == recv_obj + 4` on initial boot, standalone reboots, and real SPI NOR NAFFS tests.
+
 ## v1.0.0 — Launchpad Extended
 
 Formal release merging the full Live 13 scale engine, LED coloring, bidirectional sync, and on-device flash persistence into `main`:
