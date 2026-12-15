@@ -2,7 +2,7 @@
 # requires-python = ">=3.12,<3.13"
 # dependencies = ["keystone-engine==0.9.2","unicorn==2.1.4","mido==1.3.3","python-rtmidi==1.5.8"]
 # ///
-"""Launchpad Extended v1.0.1 GUI installer (portable EXE on Windows; uv source runner on macOS/Linux/Windows)."""
+"""Launchpad Extended v1.1.0 GUI installer (portable EXE on Windows; uv source runner on macOS/Linux/Windows)."""
 import ctypes
 from pathlib import Path
 import queue
@@ -77,7 +77,7 @@ class Wizard:
         self.busy = False
         self.q = queue.Queue()
         self._icon_img = None
-        root.title('Launchpad Extended  ·  Setup v1.0.1')
+        root.title('Launchpad Extended  ·  Setup v1.1.0')
         root.configure(bg=BG)
         root.resizable(False, False)
         root.protocol('WM_DELETE_WINDOW', self.close)
@@ -95,7 +95,7 @@ class Wizard:
             fill = ACC if i in (3, 6, 9, 12) else '#8976fa' if i % 3 == 0 else '#34465d'
             grid.create_rectangle(x, y, x + 8, y + 8, fill=fill, outline='')
         tk.Label(head, text='Launchpad Extended', font=('Segoe UI', 18, 'bold'), bg=BG, fg=FG).pack(side='left')
-        tk.Label(head, text='PRO MK3  ·  v1.0.1', font=('Segoe UI', 10, 'bold'), bg=BG, fg=ACC).pack(side='right')
+        tk.Label(head, text='PRO MK3  ·  v1.1.0', font=('Segoe UI', 10, 'bold'), bg=BG, fg=ACC).pack(side='right')
 
         self.page = tk.Frame(
             self.body, bg=CARD, padx=22, pady=18, highlightthickness=1, highlightbackground=CARD_BORDER
@@ -266,7 +266,7 @@ class Wizard:
             return messagebox.showerror('Check MIDI ports', str(e))
         if messagebox.askyesno(
             'Write experimental firmware?',
-            f'Target: {port}\nLaunchpad Extended 483 (v1.0.1)  ·  Launchpad Pro MK3\n\n'
+            f'Target: {port}\nLaunchpad Extended 483 (v1.1.0)  ·  Launchpad Pro MK3\n\n'
             'This replaces the device firmware. Power loss or interruption may prevent startup.\n\n'
             'Write firmware now?',
             default='no',

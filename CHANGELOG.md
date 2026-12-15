@@ -2,6 +2,18 @@
 
 All notable releases of **Launchpad Extended** (formerly *ScaleBridge Native*) are documented in this file.
 
+## v1.1.0 — Enhanced Chord Mode
+
+Adds real-time chord shaping, diatonic/explicit extensions, inversions, voicings, and one-handed latch directly on the unused 8 right-column scene buttons in Chord Mode (`ScaleBridge/chord_mods.s`):
+
+- **Right-column Chord Modifiers (`Patterns` .. `Print to Clip`, buttons `16..23`)**:
+  - `Maj`, `Min`, and `Sus / Dim` quality modifiers (plus `Aug` on `Maj + Min` and `Dim7` on `Maj + Min + Sus`).
+  - `7th` and `9th` extensions: **diatonic by default** when pressed without explicit quality buttons (following the active Ableton Live / Launchpad scale across all degrees), or explicit (`Maj7`, `m7`, `Dom7`, `m7b5`, `7sus4`, `add9`, `Maj9`, `m9`, `Dom9`) when combined with quality buttons.
+  - `Inv` cycles **Root → 1st → 2nd → 3rd** inversion; `Voicing` cycles **Close → Open/Spread → Drop-2**.
+  - `Latch` locks active quality/extension modifiers for one-handed progression playing, toggles latched modifiers on tap, and clears them cleanly when turned off.
+- **Zero-retrigger legato morphing & polyphonic refcounting**: Holding a pad and adding, removing, or changing modifiers updates only the added/changed chord tones via `NoteSender` (`[ChordMode + 0x23c]`) without cutting or retriggering the root or shared voices across up to `8` simultaneous slots (`cm_slots[8]`). Stock Chord Mode behavior, Chord Bank slot recording (cols `6..7`), Octave Up/Down, and DAW Scene Launch exclusion (`0x20b74`) are preserved.
+- **Sideband & test expansion**: Expanded boot adapter allocation to `240` bytes (`sb+0x80..+0xef` for chord modifier state), added `test_chord_mods.py` (9 Unicorn verification suites), and verified physically on Launchpad Pro MK3 + Live 13.
+
 ## v1.0.1 — USB MIDI Boot Fix
 
 Hotfix for `v1.0.0` fixing a boot-time register clobber in `ScaleBridge/v2_engine.s`:

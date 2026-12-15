@@ -2,7 +2,7 @@
 
 For testers and contributors using a **Novation Launchpad Pro MK3**. A complete `.syx` firmware image is generated strictly on your local machine from your separately obtained, unmodified Novation `1.2.2` build `483` firmware file. Neither image is distributed or uploaded by this project.
 
-## Reproduce the v1.0.1 Image
+## Reproduce the v1.1.0 Image
 
 From the repository root using Git, [uv](https://docs.astral.sh/uv/), and Python 3.12:
 
@@ -29,14 +29,15 @@ Do **not** run Python with `-O` because verification relies on assertions.
 ```powershell
 uv run --python 3.12 --with keystone-engine --with unicorn python -B build_v2_exp.py
 uv run --python 3.12 --with keystone-engine --with unicorn python -B test_v2_exp.py
+uv run --python 3.12 --with keystone-engine --with unicorn python -B test_chord_mods.py
 ```
 
 | File | Expected SHA-256 |
 | --- | --- |
 | `refs/protocol/483.syx` | `35d5572942cd9a1d2d5099f4c3533ef888ac7eaffe5a832f6ad2977f2aa22a37` |
-| `Lab483/ScaleBridge-ProMK3-483-V2-EXP.syx` | `a6083871826b0de7c4ab81bafaee985912e2e9c1754a6847075df9cb770e305d` |
+| `Lab483/ScaleBridge-ProMK3-483-V2-EXP.syx` | `ee25bb7ca98628d3e35f5521c2fb1489b4fba3746e9525862793aa1742be1634` |
 
-Both images still identify themselves as build `483`; distinguish them by SHA-256 or protocol (`LPS\x01..07`) response rather than firmware version number alone. `test_v2_exp.py` verifies all `420` root × Live 13 scale pairs, LED coloring, bidirectional SysEx, and the real build `483` `NAFFS` filesystem over a strict 16 MB SPI NOR model, though emulation is still no substitute for hardware power-cycle checks.
+Both images still identify themselves as build `483`; distinguish them by SHA-256 or protocol (`LPS\x01..07`) response rather than firmware version number alone. `test_v2_exp.py` verifies all `420` root × Live 13 scale pairs, LED coloring, bidirectional SysEx, and the real build `483` `NAFFS` filesystem over a strict 16 MB SPI NOR model, and `test_chord_mods.py` verifies all right-column Chord Mode modifiers, voicings, inversions, latch, and polyphonic refcounting in Unicorn emulation, though emulation is still no substitute for hardware power-cycle checks.
 
 To install from source interactively on **Windows, macOS, or Linux**:
 
