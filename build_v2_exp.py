@@ -63,8 +63,11 @@ def sym_map(source: str, offset: int) -> dict[str, int]:
 
 
 def assemble_v2(start_offset: int) -> tuple[bytes, dict[str, int]]:
-    """Assemble v2_engine.s and return (machine_code, label_offsets_relative_to_flash)."""
-    src = (ROOT / 'ScaleBridge' / 'v2_engine.s').read_text(encoding='utf8')
+    """Assemble v2_engine.s + chord_mods.s and return (machine_code, label_offsets_relative_to_flash)."""
+    src = '\n'.join(
+        (ROOT / 'ScaleBridge' / name).read_text(encoding='utf8')
+        for name in ('v2_engine.s', 'chord_mods.s')
+    )
     # Strip Keystone-incompatible `@` comments if needed; Keystone accepts `;` or `@` in ARM mode,
     # let's normalize `@` comments to `;` and remove `.syntax`/`.thumb` directives for Keystone.
     cleaned_lines = []
@@ -87,6 +90,8 @@ def assemble_v2(start_offset: int) -> tuple[bytes, dict[str, int]]:
         'sb_tx_state', 'sb_manual_notify_tx',
         'sb_boot_restore_note_settings', 'sb_note_settings_notify_tx', 'sb_tx_play_mode',
         'sb_persist_all',
+        'sb_chord_on_pad_press', 'sb_chord_on_pad_release',
+        'sb_chord_on_btn_press', 'sb_chord_on_btn_release', 'sb_chord_render',
     ]
     probe_src = '\n'.join(cleaned_lines + ['.align 2'] + [f'.word {name}' for name in export_names])
     full_bytes = asm_at(probe_src, start_offset)
@@ -130,9 +135,9 @@ def build(out_path: Path | None = None) -> tuple[Path, bytes, dict[str, int]]:
     assert image[START:START + len(code)] == b'\xff' * len(code)
     image[START:START + len(code)] = code
 
-    # 1. Boot adapter allocation 8 -> 128 bytes (+0x40..+0x4f TX/boot scratch, +0x50..+0x5f cache, +0x60..+0x7f NAFFS ping-pong) and init hook
+    # 1. Boot adapter allocation 8 -> 240 bytes (+0x40..+0x7f V2/NAFFS, +0x80..+0xef Chord Modifiers) and init hook
     assert image[0x4D04E:0x4D050] == asm_at('movs r0, #8', 0x4D04E)
-    patch(0x4D04E, 'movs r0, #128', 2)
+    patch(0x4D04E, 'movs r0, #240', 2)
     assert image[0x4D060:0x4D064] == asm_at('bl 0x0805eada', 0x4D060)
     patch(0x4D060, branch_to(0x4D060, offs['sb_init']), 4)
 
@@ -273,6 +278,19 @@ def build(out_path: Path | None = None) -> tuple[Path, bytes, dict[str, int]]:
     patch(0x48858, branch_to(0x48858, offs['sb_boot_restore_note_settings']), 4)
     assert image[0x2E524:0x2E528] == asm_at('b.w 0x08014266', 0x2E524)
     patch(0x2E524, f"b.w 0x{BASE + offs['sb_note_settings_notify_tx']:08x}", 4)
+
+    # 12. Enhanced Chord Mode vtable hooks (0x69398..0x693AC: right-column chord modifiers)
+    chord_vt_patches = [
+        (0x69398, 0x0803385D, 'sb_chord_on_pad_press'),
+        (0x6939C, 0x080338EF, 'sb_chord_on_pad_release'),
+        (0x693A0, 0x080339C1, 'sb_chord_on_btn_press'),
+        (0x693A4, 0x080339D3, 'sb_chord_on_btn_release'),
+        (0x693AC, 0x080339E5, 'sb_chord_render'),
+    ]
+    for vt_off, expected_word, sym_name in chord_vt_patches:
+        old_bytes = struct.pack('<I', expected_word)
+        assert image[vt_off:vt_off + 4] == old_bytes, f'Unexpected ChordMode vtable at 0x{vt_off:05x}'
+        image[vt_off:vt_off + 4] = struct.pack('<I', BASE + offs[sym_name] + 1)
 
     assert START + len(code) <= FLASH_FREE_END
 
