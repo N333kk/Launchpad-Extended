@@ -230,8 +230,8 @@ def run_suite() -> None:
     assert word(sb_ptr + 12) == app
     assert word(sb_ptr + 16) == recv_obj + 4
     assert word(app + 0x10C) == 0
-    # +0x14..+0x7f (108B zeros): custom fields, note_settings*, naffs cache/ping-pong all zeroed at init
-    assert u.mem_read(sb_ptr + 0x14, 108) == b'\x00' * 108
+    # +0x14..+0xef (220B zeros): custom fields, note_settings*, naffs cache/ping-pong, chord modifiers all zeroed at init
+    assert u.mem_read(sb_ptr + 0x14, 220) == b'\x00' * 220
     u.mem_write(ram + 0xE940, b'\x01')
 
     pkt_d_maj = protocol.encode_v1(2, (0, 2, 4, 5, 7, 9, 11))

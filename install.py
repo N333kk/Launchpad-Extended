@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parent
 SCRIPT_NAME = 'Launchpad_Extended'
 STOCK = '35d5572942cd9a1d2d5099f4c3533ef888ac7eaffe5a832f6ad2977f2aa22a37'
-LAB = 'a6083871826b0de7c4ab81bafaee985912e2e9c1754a6847075df9cb770e305d'
+LAB = 'ee25bb7ca98628d3e35f5521c2fb1489b4fba3746e9525862793aa1742be1634'
 URL = 'https://raw.githubusercontent.com/anthonyhfm/launchpad-core-firmware/9fdc7bc54abac5e450be3cc5555b65b6522055e3/tools/'
 TOOLS = {
     'flash.py': 'ad1c81d4d1ca01b49abe3b0e4a6614e39660ba92f0f989793ff87a212656b4f2',
@@ -45,16 +45,16 @@ def prepare(stock, work):
         if not cached.is_file():
             cached = local_tools / name
         if cached.is_file():
-            payload = cached.read_bytes()
+            payload = cached.read_bytes().replace(b'\r\n', b'\n')
         else:
             with urlopen(URL + name, timeout=30) as response:
                 payload = response.read()
         (tools / name).write_bytes(check(payload, digest, name))
     for name in ('ScaleBridge', SCRIPT_NAME, 'tools'):
         shutil.copytree(ROOT / name, work / name)
-    for name in ('build_v2_exp.py', 'check_core_transport.py', 'inspect483.py', 'test_v2_exp.py'):
+    for name in ('build_v2_exp.py', 'check_core_transport.py', 'inspect483.py', 'test_v2_exp.py', 'test_chord_mods.py'):
         shutil.copyfile(ROOT / name, work / name)
-    for name in ('build_v2_exp.py', 'test_v2_exp.py'):
+    for name in ('build_v2_exp.py', 'test_v2_exp.py', 'test_chord_mods.py'):
         subprocess.run([sys.executable, '-E', '-B', name], cwd=work, check=True)
     image = work / 'Lab483/ScaleBridge-ProMK3-483-V2-EXP.syx'
     check(image.read_bytes(), LAB, 'generated image')
@@ -137,7 +137,7 @@ def normal_ports_ready(midi):
 
 def send(image, midi):
     port = boot(midi)
-    print('Target:', port, '| Launchpad Extended 483 (v1.0.1). A failed update can prevent startup.')
+    print('Target:', port, '| Launchpad Extended 483 (v1.1.0). A failed update can prevent startup.')
     if input('Type FLASH 483 to write firmware, anything else cancels: ') != 'FLASH 483':
         print('No firmware sent. Remote Script remains installed.')
         return

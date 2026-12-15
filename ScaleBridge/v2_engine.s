@@ -18,7 +18,7 @@ sb_init:
 sb_init_zero:
     str r3, [r0, r1]
     adds r1, #4
-    cmp r1, #0x80
+    cmp r1, #0xf0
     bne sb_init_zero
     mov r1, ip
     adr r3, sb_methods
